@@ -68,7 +68,7 @@ namespace JeekNoteExplorer
             noteTreeView.Location = new Point(6, 61);
             noteTreeView.Margin = new Padding(6);
             noteTreeView.Name = "noteTreeView";
-            noteTreeView.Size = new Size(924, 453);
+            noteTreeView.Size = new Size(972, 494);
             noteTreeView.TabIndex = 0;
             noteTreeView.AfterLabelEdit += noteTreeView_AfterLabelEdit;
             noteTreeView.NodeMouseClick += noteTreeView_NodeMouseClick;
@@ -238,19 +238,19 @@ namespace JeekNoteExplorer
             // 
             // tableLayoutPanel1
             // 
-            tableLayoutPanel1.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             tableLayoutPanel1.ColumnCount = 1;
             tableLayoutPanel1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             tableLayoutPanel1.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 41F));
             tableLayoutPanel1.Controls.Add(noteTreeView, 0, 1);
             tableLayoutPanel1.Controls.Add(toolsFlowLayoutPanel, 0, 0);
-            tableLayoutPanel1.Location = new Point(24, 21);
+            tableLayoutPanel1.Dock = DockStyle.Fill;
+            tableLayoutPanel1.Location = new Point(0, 0);
             tableLayoutPanel1.Margin = new Padding(6);
             tableLayoutPanel1.Name = "tableLayoutPanel1";
             tableLayoutPanel1.RowCount = 2;
             tableLayoutPanel1.RowStyles.Add(new RowStyle());
             tableLayoutPanel1.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            tableLayoutPanel1.Size = new Size(936, 520);
+            tableLayoutPanel1.Size = new Size(984, 561);
             tableLayoutPanel1.TabIndex = 2;
             // 
             // notifyIcon
