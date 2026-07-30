@@ -5,7 +5,14 @@
         <Nullable>enable</Nullable>
         <UseWindowsForms>true</UseWindowsForms>
         <ImplicitUsings>enable</ImplicitUsings>
+        <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+        <!-- Dev builds are always 0.0.0.0; CI overrides with /p:Version=<commit count>. -->
+        <Version>0.0.0.0</Version>
         <OutDir>..\Bin</OutDir>
+        <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+        <CETCompat>false</CETCompat>
+        <PublishReadyToRun>true</PublishReadyToRun>
+        <PublishDir>$(OutDir)</PublishDir>
         <ApplicationIcon>Resources\App.ico</ApplicationIcon>
         <ForceDesignerDpiUnaware>true</ForceDesignerDpiUnaware>
         <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -47,7 +54,6 @@
         <!-- <BeautyGitTree>master</BeautyGitTree> -->
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
         <PackageReference Include="NHotkey.WindowsForms" Version="3.0.0" />
         <PackageReference Include="NPinyin.Core" Version="3.0.0" />
         <PackageReference Include="nulastudio.NetBeauty" Version="2.1.5" />

@@ -22,11 +22,15 @@ partial class MainForm : Form
 
     private void MainForm_Load(object sender, EventArgs e)
     {
-        RegisterWakeUpHotkey(Hotkey.Parse(Settings.WakeUpKey));
-
         RootFolder.Changed += RootFolderOnChanged;
 
         AppSettings.Load();
+        RootFolder.Root.FullPath = Settings.NoteFolder;
+        RootFolder.Refresh();
+
+        RegisterWakeUpHotkey(Hotkey.Parse(Settings.WakeUpKey));
+
+        AppSettings.StartRoamingWatcher();
     }
 
     public void RegisterWakeUpHotkey(Hotkey hotkey)

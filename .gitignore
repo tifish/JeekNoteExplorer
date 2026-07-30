@@ -1,10 +1,13 @@
 *.suo
 *.user
 obj/
+# The root Bin is curated by the rules below; other projects' build output is not.
+/JeekNoteExplorerMcp/bin/
 /.idea
 /.vs
 /.vscode
 /Bin/Logs
+/Bin/Config
 /Bin/Libs
 /Bin/*.exe
 /Bin/*.dll

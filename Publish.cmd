@@ -2,9 +2,17 @@
 setlocal
 
 taskkill /f /im JeekNoteExplorer.exe >nul 2>nul
-dotnet build --configuration Release
+dotnet build "%~dp0JeekNoteExplorer\JeekNoteExplorer.csproj" --configuration Release
 if errorlevel 1 (
     echo Build failed.
+    pause
+    exit /b
+)
+
+rem The MCP stdio adapter is published single-file so NetBeauty leaves it alone.
+dotnet publish "%~dp0JeekNoteExplorerMcp\JeekNoteExplorerMcp.csproj" -c Release -o "%~dp0Bin"
+if errorlevel 1 (
+    echo Publish failed.
     pause
     exit /b
 )

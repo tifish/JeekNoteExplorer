@@ -1,4 +1,6 @@
-﻿namespace JeekNoteExplorer;
+using JeekTools;
+
+namespace JeekNoteExplorer;
 
 static class Program
 {
@@ -12,6 +14,17 @@ static class Program
         // see https://aka.ms/applicationconfiguration.
         ApplicationConfiguration.Initialize();
         Application.SetColorMode(SystemColorMode.System);
-        Application.Run(new MainForm());
+
+        var mainForm = new MainForm();
+        DebugMcpServer.Start();
+        try
+        {
+            Application.Run(mainForm);
+        }
+        finally
+        {
+            DebugMcpServer.Stop();
+            LogManager.Shutdown();
+        }
     }
 }
