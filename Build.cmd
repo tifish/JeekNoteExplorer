@@ -9,7 +9,6 @@ dotnet build "%~dp0JeekNoteExplorer\JeekNoteExplorer.csproj" -c %CONFIG%
 if errorlevel 1 (
     echo.
     echo Build FAILED.
-    pause
     exit /b 1
 )
 
@@ -18,7 +17,6 @@ dotnet publish "%~dp0JeekNoteExplorerMcp\JeekNoteExplorerMcp.csproj" -c %CONFIG%
 if errorlevel 1 (
     echo.
     echo Build FAILED.
-    pause
     exit /b 1
 )
 

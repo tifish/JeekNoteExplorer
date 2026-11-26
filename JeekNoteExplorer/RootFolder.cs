@@ -7,265 +7,169 @@ namespace JeekNoteExplorer;
 static class RootFolder
 {
     private static readonly ILogger Log = LogManager.CreateLogger(nameof(RootFolder));
-
     public static Folder Root { get; } = new();
+    public static event EventHandler? Changed;
 
     private static FileSystemWatcher? _watcher;
+    private static readonly HashSet<string> PendingPaths = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Windows.Forms.Timer RefreshTimer = new() { Interval = 100 };
+    private static bool _rescan;
+    private static readonly EnumerationOptions ScanOptions = new() { AttributesToSkip = 0 };
 
-    private static void InitOnce()
-    {
-        if (_watcher != null)
-            return;
-
-        _watcher = new FileSystemWatcher
-        {
-            NotifyFilter =
-                NotifyFilters.Attributes | NotifyFilters.FileName | NotifyFilters.DirectoryName,
-            IncludeSubdirectories = true,
-        };
-        _watcher.Created += OnFileCreated;
-        _watcher.Deleted += OnFileDeleted;
-        _watcher.Renamed += OnFileRenamed;
-
-        Application.Idle += ApplicationOnIdle;
-    }
-
-    private static readonly List<Action> _pendingActions = [];
-
-    private static void ApplicationOnIdle(object? sender, EventArgs e)
-    {
-        if (!Monitor.TryEnter(_pendingActions))
-            return;
-
-        try
-        {
-            if (_pendingActions.Count == 0)
-                return;
-            _pendingActions.ForEach(action => action());
-            _pendingActions.Clear();
-            Changed?.Invoke(null, EventArgs.Empty);
-        }
-        finally
-        {
-            Monitor.Exit(_pendingActions);
-        }
-    }
+    static RootFolder() => RefreshTimer.Tick += ApplyChanges;
 
     public static void Refresh()
     {
+        Stop();
+        Root.SubFolders.Clear();
+        Root.Files.Clear();
         if (Directory.Exists(Root.FullPath))
         {
-            RefreshFolder(Root);
-
-            InitOnce();
-            if (_watcher!.Path != Root.FullPath)
+            try
             {
-                _watcher.Path = Root.FullPath;
+                // Subscribe before scanning so changes during the scan are reconciled afterwards.
+                _watcher = new FileSystemWatcher(Path.GetFullPath(Root.FullPath))
+                {
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
+                    IncludeSubdirectories = true,
+                    SynchronizingObject = MainForm.Instance,
+                };
+                _watcher.Created += OnPathChanged;
+                _watcher.Deleted += OnPathChanged;
+                _watcher.Renamed += OnPathChanged;
+                _watcher.Error += OnWatcherError;
                 _watcher.EnableRaisingEvents = true;
             }
-        }
-        else
-        {
-            Root.SubFolders.Clear();
-            Root.Files.Clear();
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Log.ZLogWarning(ex, $"Could not watch {Root.FullPath}");
+                Stop();
+            }
+
+            ReadChildren(Root);
         }
 
         Changed?.Invoke(null, EventArgs.Empty);
     }
 
-    public static event EventHandler? Changed;
-
-    private static void OnFileCreated(object sender, FileSystemEventArgs e)
+    public static void Stop()
     {
-        var docName = Path.GetFileName(e.FullPath);
-        if (IsIgnored(docName))
-            return;
-
-        var isFile = File.Exists(e.FullPath);
-
-        Monitor.Enter(_pendingActions);
-        try
-        {
-            _pendingActions.Add(() =>
-            {
-                Log.ZLogDebug($"File creating: {e.FullPath}");
-
-                var parentPath = Path.GetDirectoryName(e.FullPath);
-                if (parentPath == null)
-                    return;
-                var parentDoc = FindPath(parentPath);
-                if (parentDoc == null || parentDoc.IsFile)
-                    return;
-                var parentFolder = parentDoc.ToFolder();
-
-                if (isFile)
-                {
-                    var document = new Document
-                    {
-                        Name = docName,
-                        FullPath = e.FullPath,
-                        Parent = parentFolder,
-                    };
-                    parentFolder.Files.Add(document);
-                    parentFolder.SortFiles();
-                }
-                else
-                {
-                    var subFolder = new Folder
-                    {
-                        Name = docName,
-                        FullPath = e.FullPath,
-                        Parent = parentFolder,
-                    };
-
-                    parentFolder.SubFolders.Add(subFolder);
-                    parentFolder.SortSubFolders();
-                }
-            });
-        }
-        finally
-        {
-            Monitor.Exit(_pendingActions);
-        }
+        _watcher?.Dispose();
+        _watcher = null;
+        RefreshTimer.Stop();
+        PendingPaths.Clear();
+        _rescan = false;
     }
 
-    // FileSystemWatcher has a bug: When renaming a file with only case changed,
-    // it will trigger a file deleted event before renamed event.
-    // Just ignore the deleted event once.
-    // This can only deal with renaming inside app.
-    // For such a renaming outside app the file will disappear from the tree.
-    public static int IgnoreNextFileDeletedEventCount { get; set; }
-
-    private static void OnFileDeleted(object sender, FileSystemEventArgs e)
+    private static void OnWatcherError(object sender, ErrorEventArgs e)
     {
-        if (IgnoreNextFileDeletedEventCount > 0)
-        {
-            IgnoreNextFileDeletedEventCount--;
+        if (sender != _watcher)
             return;
-        }
-
-        var docName = Path.GetFileName(e.FullPath);
-        if (IsIgnored(docName))
-            return;
-
-        Monitor.Enter(_pendingActions);
-        try
-        {
-            _pendingActions.Add(() =>
-            {
-                Log.ZLogDebug($"File deleting: {e.FullPath}");
-
-                var doc = FindPath(e.FullPath);
-                doc?.Delete();
-            });
-        }
-        finally
-        {
-            Monitor.Exit(_pendingActions);
-        }
+        Log.ZLogWarning(e.GetException(), $"Rescanning {Root.FullPath} after watcher error");
+        _rescan = true;
+        RefreshTimer.Start();
     }
 
-    private static void OnFileRenamed(object sender, RenamedEventArgs e)
+    private static void OnPathChanged(object sender, FileSystemEventArgs e)
     {
-        var docName = Path.GetFileName(e.FullPath);
-        if (IsIgnored(docName))
+        if (sender != _watcher)
             return;
+        if (e is RenamedEventArgs renamed && !IsIgnored(Path.GetFileName(renamed.OldFullPath)))
+            PendingPaths.Add(renamed.OldFullPath);
+        if (!IsIgnored(Path.GetFileName(e.FullPath)))
+            PendingPaths.Add(e.FullPath);
+        if (PendingPaths.Count > 0)
+            RefreshTimer.Start();
+    }
 
-        Monitor.Enter(_pendingActions);
-        try
+    private static void ApplyChanges(object? sender, EventArgs e)
+    {
+        if (MainForm.Instance?.IsEditingNode == true)
+            return;
+        RefreshTimer.Stop();
+        if (_rescan)
         {
-            _pendingActions.Add(() =>
+            Refresh();
+            return;
+        }
+
+        var changed = false;
+        foreach (var group in PendingPaths.GroupBy(Path.GetDirectoryName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (group.Key != null && FindPath(group.Key) is Folder folder && !folder.IsDirectoryLink)
             {
-                Log.ZLogDebug($"File renaming: {e.OldFullPath} -> {e.FullPath}");
-
-                var doc = FindPath(e.OldFullPath);
-                if (doc == null)
-                    return;
-
-                doc.Name = docName;
-                doc.FullPath = e.FullPath;
-                if (doc.IsFile)
-                    doc.Parent?.SortFiles();
-                else
-                    doc.Parent?.SortSubFolders();
-            });
+                ReadChildren(folder, group.Select(p => Path.GetFileName(p)).ToHashSet(StringComparer.OrdinalIgnoreCase));
+                changed = true;
+            }
         }
-        finally
-        {
-            Monitor.Exit(_pendingActions);
-        }
+        PendingPaths.Clear();
+        if (changed)
+            Changed?.Invoke(null, EventArgs.Empty);
     }
 
     public static Document? FindPath(string fullPath)
     {
-        if (fullPath == "")
+        if (string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(Root.FullPath))
             return null;
-
         var relativePath = Path.GetRelativePath(Root.FullPath, fullPath);
         if (relativePath == ".")
             return Root;
-        var pathItems = relativePath.Split(Path.DirectorySeparatorChar);
 
-        var currentFolder = Root;
-        for (var i = 0; i < pathItems.Length - 1; i++)
+        Document? current = Root;
+        foreach (var name in relativePath.Split(Path.DirectorySeparatorChar))
         {
-            var pathItem = pathItems[i];
-            var subFolder = currentFolder.SubFolders.Find(subFolder => subFolder.Name == pathItem);
-            if (subFolder == null)
+            if (current is not Folder folder)
                 return null;
-
-            currentFolder = subFolder;
+            current = folder.SubFolders.Find(d => name.Equals(d.Name, StringComparison.OrdinalIgnoreCase))
+                ?? folder.Files.Find(d => name.Equals(d.Name, StringComparison.OrdinalIgnoreCase));
         }
-
-        return currentFolder.Files.Find(file => file.Name == pathItems.Last())
-            ?? currentFolder.SubFolders.Find(subFolder => subFolder.Name == pathItems.Last());
+        return current;
     }
 
-    private static void RefreshFolder(Folder folder)
+    private static void ReadChildren(Folder folder, HashSet<string>? changedNames = null)
     {
-        folder.SubFolders.Clear();
-        var subDirs = Directory.GetDirectories(folder.FullPath);
-        foreach (var subDir in subDirs)
+        FileSystemInfo[] entries;
+        try
         {
-            var dirName = Path.GetFileName(subDir);
-            if (IsIgnored(dirName))
-                continue;
-
-            var subFolder = new Folder
-            {
-                Name = dirName,
-                FullPath = subDir,
-                Parent = folder,
-            };
-            folder.SubFolders.Add(subFolder);
-
-            RefreshFolder(subFolder);
+            entries = new DirectoryInfo(folder.FullPath).GetFileSystemInfos("*", ScanOptions);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.ZLogWarning(ex, $"Could not enumerate {folder.FullPath}");
+            return;
         }
 
+        if (changedNames != null)
+        {
+            folder.SubFolders.RemoveAll(d => changedNames.Contains(d.Name));
+            folder.Files.RemoveAll(d => changedNames.Contains(d.Name));
+        }
+
+        foreach (var entry in entries)
+        {
+            if (IsIgnored(entry.Name) || (changedNames != null && !changedNames.Contains(entry.Name)))
+                continue;
+            if (entry is DirectoryInfo)
+            {
+                var child = new Folder
+                {
+                    Name = entry.Name, FullPath = entry.FullName, Parent = folder,
+                    IsDirectoryLink = entry.Attributes.HasFlag(FileAttributes.ReparsePoint),
+                };
+                folder.SubFolders.Add(child);
+                if (!child.IsDirectoryLink)
+                    ReadChildren(child);
+            }
+            else
+            {
+                folder.Files.Add(new Document { Name = entry.Name, FullPath = entry.FullName, Parent = folder });
+            }
+        }
         folder.SortSubFolders();
-
-        folder.Files.Clear();
-        var files = Directory.GetFiles(folder.FullPath);
-        foreach (var file in files)
-        {
-            var fileName = Path.GetFileName(file);
-            if (IsIgnored(fileName))
-                continue;
-
-            var document = new Document
-            {
-                Name = fileName,
-                FullPath = file,
-                Parent = folder,
-            };
-            folder.Files.Add(document);
-        }
-
         folder.SortFiles();
     }
 
-    private static bool IsIgnored(string dirName)
-    {
-        return dirName.StartsWith('.') || dirName.EndsWith(".assets") || dirName.EndsWith("_files");
-    }
+    private static bool IsIgnored(string name) =>
+        name.StartsWith('.') || name.EndsWith(".assets", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_files", StringComparison.OrdinalIgnoreCase);
 }

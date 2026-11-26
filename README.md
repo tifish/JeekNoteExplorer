@@ -1,19 +1,25 @@
 # JeekNoteExplorer
 
-A fast note explorer for Windows. It watches a notes folder, shows every file in a
+A fast note explorer for x64 Windows. It watches a notes folder, shows notes in a
 filterable tree, and pops up from the tray with a global hotkey (default ``Alt+` ``).
 
 ## Features
 
 - Global wake-up hotkey, tray icon, type-to-filter tree with pinyin support.
 - Create / rename / delete / copy / cut / paste notes right in the tree.
+- The tree skips dot-prefixed names, companion folders ending in `.assets` or `_files`,
+  and displays directory links without traversing their targets.
 - New-file templates: files in `NewFiles` (e.g. `.md`) seed newly created notes.
 - Portable mode: keep settings in a `Config` folder next to the executable,
   switchable from the Settings dialog (default / portable / custom folder).
 
 ## Install
 
-Run in PowerShell:
+The installer requires a published GitHub release with an asset named
+`JeekNoteExplorer.zip`. Until that asset is available, follow the build instructions
+below and run `Run.cmd`.
+
+To install a published release, run in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/tifish/JeekNoteExplorer/main/install.ps1 | iex
@@ -36,7 +42,7 @@ the bundled `Setup.cmd` installs it automatically.
 ```
 Build.cmd [Debug|Release]   # build into Bin
 Run.cmd [Debug|Release]     # build and launch
-Publish.cmd                 # release build and copy to the publish directory
+Publish.cmd                 # release build into the folder in PublishDirectory.txt
 ```
 
 Requires the .NET 10 SDK. Clone with submodules:
@@ -44,3 +50,6 @@ Requires the .NET 10 SDK. Clone with submodules:
 ```
 git clone --recurse-submodules https://github.com/tifish/JeekNoteExplorer.git
 ```
+
+With a Debug instance running, execute `.\Test-Smoke.ps1` in PowerShell to check
+file watching, filtering, rename and clipboard operations against temporary notes.

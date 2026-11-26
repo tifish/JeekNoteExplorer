@@ -15,7 +15,16 @@ using JeekNoteExplorer;
 // The adapter lives beside the app, so it derives the same instance id from its own folder
 // and talks to the instance it shipped with — parallel Debug worktrees stay separate.
 
-var options = AdapterOptions.Parse(args);
+AdapterOptions options;
+try
+{
+    options = AdapterOptions.Parse(args);
+}
+catch (ArgumentException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 1;
+}
 
 using var stdin = new StreamReader(Console.OpenStandardInput(), AdapterText.Utf8);
 await using var stdout = new StreamWriter(Console.OpenStandardOutput(), AdapterText.Utf8) { AutoFlush = true };
@@ -39,44 +48,59 @@ while (await stdin.ReadLineAsync().ConfigureAwait(false) is { } line)
         continue;
     }
 
-    if (message is not null)
-        await HandleAsync(message).ConfigureAwait(false);
+    JsonNode? response;
+    if (message is JsonArray { Count: > 0 } batch)
+    {
+        var replies = new JsonArray();
+        foreach (var item in batch)
+            if (await HandleAsync(item).ConfigureAwait(false) is { } reply)
+                replies.Add(reply);
+        response = replies.Count > 0 ? replies : null;
+    }
+    else
+    {
+        response = await HandleAsync(message).ConfigureAwait(false);
+    }
+    if (response != null)
+        await stdout.WriteLineAsync(response.ToJsonString()).ConfigureAwait(false);
 }
 
-async Task HandleAsync(JsonNode message)
+return 0;
+
+async Task<JsonNode?> HandleAsync(JsonNode? message)
 {
-    var envelope = message as JsonObject;
-    var method = envelope?["method"]?.GetValue<string>();
-    var id = envelope?["id"]?.DeepClone();
-
-    // Only a real tool call is worth starting the GUI for: MCP clients open stdio servers
-    // when a session begins, and popping a window on every session start would be rude.
+    if (message is not JsonObject request || request["method"] is not JsonValue methodValue
+        || !methodValue.TryGetValue<string>(out var method))
+        return AdapterText.RpcError(null, -32600, "Invalid request");
+    var id = request["id"]?.DeepClone();
     var mayLaunch = options.AutoLaunch && method == "tools/call";
-
-    string? response;
     try
     {
-        response = await connection
-            .SendAsync(message, AdapterText.ExpectsResponse(message), mayLaunch)
-            .ConfigureAwait(false);
+        var response = await connection.SendAsync(request, id != null, mayLaunch).ConfigureAwait(false);
+        return response == null ? null : JsonNode.Parse(response);
     }
     catch (Exception ex)
     {
-        await stdout.WriteLineAsync(OfflineResponse(method, id, ex.Message).ToJsonString()).ConfigureAwait(false);
-        return;
+        if (id == null)
+            return null;
+        if (ex is DeliveryException)
+            return AdapterText.RpcError(id, -32603, ex.Message);
+        return OfflineResponse(method, id, request["params"] as JsonObject, ex.Message);
     }
-
-    if (response is not null)
-        await stdout.WriteLineAsync(response).ConfigureAwait(false);
 }
 
 // The app is unreachable. Keep the session usable instead of failing the handshake: the
 // client stays connected, and only real tool calls report why nothing happened.
-JsonNode OfflineResponse(string? method, JsonNode? id, string reason) => method switch
+JsonNode OfflineResponse(string? method, JsonNode? id, JsonObject? parameters, string reason) => method switch
 {
     "initialize" => AdapterText.RpcResult(id, new JsonObject
     {
-        ["protocolVersion"] = "2025-06-18",
+        ["protocolVersion"] = parameters?["protocolVersion"]?.ToString() switch
+        {
+            "2024-11-05" => "2024-11-05",
+            "2025-03-26" => "2025-03-26",
+            _ => "2025-06-18",
+        },
         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
         ["serverInfo"] = new JsonObject
         {
@@ -86,7 +110,7 @@ JsonNode OfflineResponse(string? method, JsonNode? id, string reason) => method 
         },
     }),
     "ping" => AdapterText.RpcResult(id, new JsonObject()),
-    "tools/list" => AdapterText.RpcResult(id, new JsonObject { ["tools"] = new JsonArray() }),
+    "tools/list" => AdapterText.RpcResult(id, new JsonObject { ["tools"] = DebugMcpContract.BuildToolList() }),
     "tools/call" => AdapterText.RpcResult(id, new JsonObject
     {
         ["content"] = new JsonArray(new JsonObject
@@ -104,13 +128,6 @@ JsonNode OfflineResponse(string? method, JsonNode? id, string reason) => method 
 internal static class AdapterText
 {
     internal static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
-
-    internal static bool ExpectsResponse(JsonNode message) => message switch
-    {
-        JsonObject single => single["id"] is not null,
-        JsonArray batch => batch.Any(item => item is JsonObject entry && entry["id"] is not null),
-        _ => true,
-    };
 
     internal static JsonObject RpcResult(JsonNode? id, JsonNode result) =>
         new() { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
@@ -131,17 +148,14 @@ internal sealed record AdapterOptions(string PipeName, bool AutoLaunch, string A
 
         for (var i = 0; i < args.Length; i++)
         {
-            var value = i + 1 < args.Length ? args[i + 1] : null;
+            var value = i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[i + 1] : null;
             switch (args[i])
             {
                 case "--surface" when value is not null:
                     // Only the debug surface exists; the argument is accepted for
                     // config compatibility with the AGENTS.md convention.
                     if (!value.Equals("debug", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Console.Error.WriteLine($"Unknown surface '{value}'; only 'debug' is available.");
-                        Environment.Exit(1);
-                    }
+                        throw new ArgumentException($"Unknown surface '{value}'; only 'debug' is available.");
 
                     i++;
                     break;
@@ -163,6 +177,8 @@ internal sealed record AdapterOptions(string PipeName, bool AutoLaunch, string A
                 case "--no-launch":
                     launch = false;
                     break;
+                default:
+                    throw new ArgumentException($"Unknown option or missing value: {args[i]}");
             }
         }
 
@@ -174,6 +190,9 @@ internal sealed record AdapterOptions(string PipeName, bool AutoLaunch, string A
     }
 }
 
+internal sealed class DeliveryException(Exception inner) : IOException(
+    "The connection failed after dispatch began. The result is unknown. Check app state before retrying.", inner);
+
 /// <summary>Lazily connected, self-healing named pipe client.</summary>
 internal sealed class PipeConnection(AdapterOptions options) : IDisposable
 {
@@ -183,38 +202,28 @@ internal sealed class PipeConnection(AdapterOptions options) : IDisposable
 
     /// <summary>
     /// Forwards one message and returns the matching response line, or null when the
-    /// message was a notification. Retries once on a broken pipe so an app restart does not
-    /// end the agent's session.
+    /// message was a notification. Once writing begins, a lost reply cannot safely be replayed.
     /// </summary>
     public async Task<string?> SendAsync(JsonNode message, bool expectsResponse, bool mayLaunch)
     {
-        var payload = message.ToJsonString();
-        for (var attempt = 0; ; attempt++)
+        var (reader, writer) = await ConnectAsync(mayLaunch).ConfigureAwait(false);
+        try
         {
-            try
+            await writer.WriteLineAsync(message.ToJsonString()).ConfigureAwait(false);
+            if (!expectsResponse)
+                return null;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            while (await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) is { } line)
             {
-                var (reader, writer) = await ConnectAsync(mayLaunch).ConfigureAwait(false);
-                await writer.WriteLineAsync(payload).ConfigureAwait(false);
-                if (!expectsResponse)
-                    return null;
-
-                // Skip server-initiated notifications so they cannot be mistaken for the
-                // reply to this request (the pipe is duplex; the app may push later).
-                while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-                {
-                    if (line.Length == 0)
-                        continue;
-                    if (JsonNode.Parse(line) is JsonObject reply && reply["id"] is null)
-                        continue;
+                if (JsonNode.Parse(line) is JsonObject reply && JsonNode.DeepEquals(reply["id"], message["id"]))
                     return line;
-                }
-
-                throw new IOException("The app closed the pipe before replying.");
             }
-            catch (Exception) when (attempt == 0)
-            {
-                Reset();
-            }
+            throw new EndOfStreamException();
+        }
+        catch (Exception ex)
+        {
+            Reset();
+            throw new DeliveryException(ex);
         }
     }
 

@@ -68,14 +68,15 @@ class AppSettings
         get
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey);
-            return key?.GetValue(AppName) as string == ExePath;
+            var command = key?.GetValue(AppName) as string;
+            return string.Equals(command?.Trim('"'), ExePath, StringComparison.OrdinalIgnoreCase);
         }
         set
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunRegistryKey);
             if (value)
-                key.SetValue(AppName, ExePath);
-            else if (key.GetValue(AppName) != null)
+                key.SetValue(AppName, $"\"{ExePath}\"");
+            else if (StartWithSystem)
                 key.DeleteValue(AppName);
         }
     }
@@ -127,15 +128,10 @@ class AppSettings
             Save();
     }
 
-    public static void Save()
+    public static bool Save()
     {
         var machine = ToMachine(Settings);
         var roaming = ToRoaming(Settings);
-        var roamingPath = Storage.ResolveSettingsPath(
-            Storage.ResolveEffectiveLocation(machine.StorageLocation),
-            machine.CustomStoragePath);
-        var roamingPathChanged = !string.Equals(roamingPath, _lastRoamingPath, StringComparison.OrdinalIgnoreCase);
-
         if (JsonSettingsFile.TryMergeAndWrite(
                 Storage.MachineSettingsPath, _baseMachine, machine, Normalize,
                 forceAllLocal: false, out var mergedMachine))
@@ -145,8 +141,12 @@ class AppSettings
         else
         {
             Log.ZLogError($"Failed to save {Storage.MachineSettingsPath}");
+            return false;
         }
 
+        var roamingPath = Storage.ResolveSettingsPath(
+            Storage.ResolveEffectiveLocation(mergedMachine.StorageLocation), mergedMachine.CustomStoragePath);
+        var roamingPathChanged = !string.Equals(roamingPath, _lastRoamingPath, StringComparison.OrdinalIgnoreCase);
         if (JsonSettingsFile.TryMergeAndWrite(
                 roamingPath, _baseRoaming, roaming, Normalize,
                 forceAllLocal: roamingPathChanged && !File.Exists(roamingPath), out var mergedRoaming))
@@ -157,9 +157,13 @@ class AppSettings
         else
         {
             Log.ZLogError($"Failed to save {roamingPath}");
+            return false;
         }
 
         ApplyMerged(mergedMachine, mergedRoaming);
+        if (roamingPathChanged)
+            StartRoamingWatcher();
+        return true;
     }
 
     /// <summary>
@@ -184,6 +188,12 @@ class AppSettings
 
         try
         {
+            if (!Path.IsPathFullyQualified(newRoot)
+                || string.Equals(Path.GetFullPath(newRoot), Storage.LocalConfigDir, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Choose an absolute folder separate from machine settings.");
+            if (newLocation != StorageLocation.ProgramDirectory && string.Equals(
+                    Path.GetFullPath(newRoot), Storage.ProgramConfigDir, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("The Config folder beside the executable uses portable mode.");
             if (!string.Equals(
                     Path.GetFullPath(oldRoot), Path.GetFullPath(newRoot),
                     StringComparison.OrdinalIgnoreCase))
@@ -203,8 +213,6 @@ class AppSettings
 
         Settings.StorageLocation = newLocation;
         Settings.CustomStoragePath = customPath;
-        Save();
-        StartRoamingWatcher();
         return true;
     }
 
@@ -247,7 +255,7 @@ class AppSettings
 
     private static void Normalize(RoamingSettings settings)
     {
-        if (string.IsNullOrWhiteSpace(settings.WakeUpKey))
+        if (Hotkey.Parse(settings.WakeUpKey ?? "").KeyCode == Keys.None)
             settings.WakeUpKey = "Alt+`";
     }
 
@@ -269,26 +277,41 @@ class AppSettings
     #region Roaming config watcher
 
     private static FileSystemWatcher? _roamingWatcher;
-    private static System.Threading.Timer? _reloadTimer;
-    private static readonly HashSet<string> _changedFiles = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Windows.Forms.Timer ReloadTimer = new() { Interval = 10000 };
 
-    // Portable and custom configs can be edited outside the app (synced folders, editors):
-    // reload after the directory has been quiet for 10 seconds.
-    private static readonly TimeSpan ReloadDelay = TimeSpan.FromSeconds(10);
+    static AppSettings() => ReloadTimer.Tick += (_, _) =>
+    {
+        ReloadTimer.Stop();
+        var path = RoamingSettingsPath;
+        if (!JsonSettingsFile.TryLoad(path, out RoamingSettings roaming))
+            return;
+        Normalize(roaming);
+        if (roaming.WakeUpKey == _baseRoaming.WakeUpKey)
+            return;
+        Log.ZLogInformation($"Reloading changed roaming settings from {path}");
+        _baseRoaming = JsonSettingsFile.Clone(roaming);
+        ApplyMerged(ToMachine(Settings), roaming);
+    };
 
-    public static void StartRoamingWatcher()
+    public static void StopRoamingWatcher()
     {
         _roamingWatcher?.Dispose();
         _roamingWatcher = null;
+        ReloadTimer.Stop();
+    }
 
-        var dir = RoamingConfigDir;
+    public static void StartRoamingWatcher()
+    {
+        StopRoamingWatcher();
+        var path = RoamingSettingsPath;
         try
         {
+            var dir = Path.GetDirectoryName(path)!;
             Directory.CreateDirectory(dir);
-            _roamingWatcher = new FileSystemWatcher(dir)
+            _roamingWatcher = new FileSystemWatcher(dir, Path.GetFileName(path))
             {
-                IncludeSubdirectories = true,
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                SynchronizingObject = MainForm.Instance,
             };
             _roamingWatcher.Created += OnRoamingFileChanged;
             _roamingWatcher.Changed += OnRoamingFileChanged;
@@ -297,60 +320,16 @@ class AppSettings
         }
         catch (Exception ex)
         {
-            Log.ZLogWarning(ex, $"Could not watch roaming config folder {dir}");
+            Log.ZLogWarning(ex, $"Could not watch roaming settings {path}");
         }
     }
 
     private static void OnRoamingFileChanged(object sender, FileSystemEventArgs e)
     {
-        lock (_changedFiles)
-        {
-            _changedFiles.Add(e.FullPath);
-            _reloadTimer ??= new System.Threading.Timer(_ => OnReloadTimerFired());
-            // Reset on every event: reload only after the folder has settled down.
-            _reloadTimer.Change(ReloadDelay, Timeout.InfiniteTimeSpan);
-        }
-    }
-
-    private static void OnReloadTimerFired()
-    {
-        string[] changed;
-        lock (_changedFiles)
-        {
-            changed = [.. _changedFiles];
-            _changedFiles.Clear();
-        }
-
-        if (changed.Length == 0)
+        if (sender != _roamingWatcher)
             return;
-
-        var form = MainForm.Instance;
-        if (form == null || !form.IsHandleCreated)
-            return;
-
-        form.BeginInvoke(() => ReloadChangedFiles(changed));
-    }
-
-    // Only the files that actually changed are reloaded.
-    private static void ReloadChangedFiles(IEnumerable<string> changedFiles)
-    {
-        var settingsPath = RoamingSettingsPath;
-        foreach (var file in changedFiles)
-        {
-            if (!string.Equals(Path.GetFullPath(file), Path.GetFullPath(settingsPath),
-                    StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!JsonSettingsFile.TryLoad(settingsPath, out RoamingSettings roaming))
-                continue;
-            Normalize(roaming);
-            if (JsonSettingsFile.Serialize(roaming) == JsonSettingsFile.Serialize(_baseRoaming))
-                continue;
-
-            Log.ZLogInformation($"Reloading changed roaming settings from {settingsPath}");
-            _baseRoaming = JsonSettingsFile.Clone(roaming);
-            ApplyMerged(ToMachine(Settings), roaming);
-        }
+        ReloadTimer.Stop();
+        ReloadTimer.Start();
     }
 
     #endregion

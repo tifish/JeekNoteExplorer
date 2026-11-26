@@ -4,6 +4,7 @@ namespace JeekNoteExplorer;
 
 class Folder : Document
 {
+    public bool IsDirectoryLink { get; init; }
     public override bool IsFile => false;
     public List<Folder> SubFolders { get; } = [];
     public List<Document> Files { get; } = [];
@@ -22,19 +23,15 @@ class Folder : Document
     private static readonly Comparer<string> StringComparer = Comparer<string>.Create(
         (x, y) =>
         {
-            if ((IsEnglish(x) && IsEnglish(y)) || (!IsEnglish(x) && !IsEnglish(y)))
-                return string.Compare(x, y, CultureInfo.CurrentCulture, CompareOptions.StringSort);
-
-            // x first
-            if (IsEnglish(x) && !IsEnglish(y))
-                return -1;
-
-            // y first
-            return 1;
+            var xEnglish = IsEnglish(x);
+            var yEnglish = IsEnglish(y);
+            if (xEnglish != yEnglish)
+                return xEnglish ? -1 : 1;
+            return string.Compare(x, y, CultureInfo.CurrentCulture, CompareOptions.StringSort);
 
             bool IsEnglish(string s)
             {
-                return s.All(c => c <= 'z');
+                return s.All(char.IsAscii);
             }
         }
     );

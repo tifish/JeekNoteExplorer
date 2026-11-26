@@ -15,7 +15,8 @@
         <Version>0.0.0.0</Version>
     </PropertyGroup>
     <ItemGroup>
-        <!-- Single source of truth for pipe names, shared with the app. -->
+        <!-- Share discovery information even when the GUI is offline. -->
+        <Compile Include="..\JeekNoteExplorer\DebugMcpContract.cs" Link="DebugMcpContract.cs" />
         <Compile Include="..\JeekNoteExplorer\McpPipeNames.cs" Link="McpPipeNames.cs" />
     </ItemGroup>
 </Project>

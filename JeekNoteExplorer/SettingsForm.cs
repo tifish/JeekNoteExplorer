@@ -4,6 +4,8 @@ namespace JeekNoteExplorer;
 
 public partial class SettingsForm : Form
 {
+    private string _initialWakeUpKey = "";
+
     public SettingsForm()
     {
         InitializeComponent();
@@ -16,15 +18,45 @@ public partial class SettingsForm : Form
 
     private void SettingsForm_FormClosing(object sender, FormClosingEventArgs e)
     {
-        Settings.NoteFolder = noteFolderTextBox.Text;
-        Settings.StartWithSystem = startWithSystemCheckBox.Checked;
-        Settings.WakeUpKey = wakeUpHotkeyInputBox.Hotkey.ToString();
+        if (e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)
+            return;
+        var previousRegistration = MainForm.Instance!.RegisteredWakeUpHotkey;
+        var previousKey = Settings.WakeUpKey;
+        var hotkey = wakeUpHotkeyInputBox.Hotkey;
+        var hotkeyChanged = hotkey.ToString() != _initialWakeUpKey;
+        if (hotkeyChanged && !MainForm.Instance!.RegisterWakeUpHotkey(hotkey))
+        {
+            MessageBox.Show(this, "Choose an available shortcut with a main key.", "Wake up key");
+            e.Cancel = true;
+            return;
+        }
+        if (!ApplyStorageLocation())
+        {
+            RestoreHotkey();
+            e.Cancel = true;
+            return;
+        }
 
-        ApplyStorageLocation();
+        Settings.NoteFolder = noteFolderTextBox.Text.Trim();
+        if (Settings.StartWithSystem != startWithSystemCheckBox.Checked)
+            Settings.StartWithSystem = startWithSystemCheckBox.Checked;
+        if (hotkeyChanged)
+            Settings.WakeUpKey = hotkey.ToString();
+        if (!AppSettings.Save())
+        {
+            RestoreHotkey();
+            MessageBox.Show(this, "Could not save settings. See the application log for details.", "Settings");
+            e.Cancel = true;
+            return;
+        }
 
-        AppSettings.Save();
-
-        MainForm.Instance!.RegisterWakeUpHotkey(wakeUpHotkeyInputBox.Hotkey);
+        void RestoreHotkey()
+        {
+            if (!hotkeyChanged)
+                return;
+            Settings.WakeUpKey = previousKey;
+            MainForm.Instance!.RegisterWakeUpHotkey(previousRegistration == null ? null : Hotkey.Parse(previousRegistration));
+        }
     }
 
     private void SettingsForm_Load(object sender, EventArgs e)
@@ -32,6 +64,7 @@ public partial class SettingsForm : Form
         noteFolderTextBox.Text = Settings.NoteFolder;
         startWithSystemCheckBox.Checked = Settings.StartWithSystem;
         wakeUpHotkeyInputBox.Hotkey = Hotkey.Parse(Settings.WakeUpKey);
+        _initialWakeUpKey = wakeUpHotkeyInputBox.Hotkey.ToString();
 
         switch (AppSettings.EffectiveStorageLocation)
         {
@@ -69,7 +102,7 @@ public partial class SettingsForm : Form
             customStoragePathTextBox.Text = dialog.SelectedPath;
     }
 
-    private void ApplyStorageLocation()
+    private bool ApplyStorageLocation()
     {
         var newLocation = storagePortableRadioButton.Checked
             ? StorageLocation.ProgramDirectory
@@ -84,12 +117,12 @@ public partial class SettingsForm : Form
                 && !string.Equals(newCustomPath, Settings.CustomStoragePath ?? "",
                     StringComparison.OrdinalIgnoreCase));
         if (!locationChanged)
-            return;
+            return true;
 
         if (newLocation == StorageLocation.CustomDirectory && newCustomPath == "")
         {
             MessageBox.Show(this, "Please specify the custom storage folder.", "Storage mode");
-            return;
+            return false;
         }
 
         bool moveFiles;
@@ -100,7 +133,7 @@ public partial class SettingsForm : Form
             if (MessageBox.Show(this,
                     "Leaving portable mode moves the Config folder to the new location. Continue?",
                     "Storage mode", MessageBoxButtons.OKCancel) != DialogResult.OK)
-                return;
+                return false;
             moveFiles = true;
         }
         else
@@ -111,12 +144,16 @@ public partial class SettingsForm : Form
                 + "No: keep the files and start using the new location as is.",
                 "Storage mode", MessageBoxButtons.YesNoCancel);
             if (answer == DialogResult.Cancel)
-                return;
+                return false;
             moveFiles = answer == DialogResult.Yes;
         }
 
         if (!AppSettings.ChangeStorageLocation(newLocation, newCustomPath == "" ? null : newCustomPath,
                 moveFiles, out var error))
+        {
             MessageBox.Show(this, $"Failed to switch storage mode: {error}", "Storage mode");
+            return false;
+        }
+        return true;
     }
 }

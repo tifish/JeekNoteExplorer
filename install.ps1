@@ -98,65 +98,59 @@ function Download-File {
 Write-Host "=== $AppName Installer ===" -ForegroundColor Cyan
 
 # 1. Download the latest release zip, falling back through mirrors.
-$tempRoot = Join-Path $env:TEMP "$AppName-install"
-if (Test-Path $tempRoot) {
-    Remove-Item -Recurse -Force $tempRoot
-}
-New-Item -ItemType Directory -Path $tempRoot | Out-Null
-$zipPath = Join-Path $tempRoot $ZipName
+$tempRoot = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "$AppName-install-$([guid]::NewGuid())")).FullName
+try {
+    $zipPath = Join-Path $tempRoot $ZipName
 
-$downloaded = $false
-for ($i = 0; $i -lt $Mirrors.Count; $i++) {
-    $isLast = $i -eq $Mirrors.Count - 1
-    Write-Host "Downloading from $($Mirrors[$i])"
-    try {
-        Download-File -Url $Mirrors[$i] -Destination $zipPath -EnforceMinimumSpeed (-not $isLast)
-        $downloaded = $true
-        break
-    }
-    catch {
-        Write-Host "  Failed: $($_.Exception.Message)" -ForegroundColor Yellow
-        if (Test-Path $zipPath) {
-            Remove-Item -Force $zipPath
+    $downloaded = $false
+    for ($i = 0; $i -lt $Mirrors.Count; $i++) {
+        $isLast = $i -eq $Mirrors.Count - 1
+        Write-Host "Downloading from $($Mirrors[$i])"
+        try {
+            Download-File -Url $Mirrors[$i] -Destination $zipPath -EnforceMinimumSpeed (-not $isLast)
+            $stageDir = Join-Path $tempRoot "package-$i"
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $stageDir
+            if (-not (Test-Path -LiteralPath (Join-Path $stageDir "$AppName.exe") -PathType Leaf)) {
+                throw "Package is missing $AppName.exe."
+            }
+            $downloaded = $true
+            break
+        }
+        catch {
+            Write-Host "  Failed: $($_.Exception.Message)" -ForegroundColor Yellow
+            if (Test-Path $zipPath) {
+                Remove-Item -Force $zipPath
+            }
         }
     }
-}
-if (-not $downloaded) {
-    Write-Host "Download failed from all mirrors." -ForegroundColor Red
-    exit 1
-}
-
-# 2. Extract to a staging folder.
-Write-Host "Extracting..."
-$stageDir = Join-Path $tempRoot "package"
-Expand-Archive -Path $zipPath -DestinationPath $stageDir -Force
-if (-not (Test-Path (Join-Path $stageDir "$AppName.exe"))) {
-    Write-Host "Package is missing $AppName.exe." -ForegroundColor Red
-    exit 1
-}
-
-# 3. Stop only instances running from the install directory, so instances
-#    running from a development folder are left alone.
-Get-Process -Name $AppName -ErrorAction SilentlyContinue | ForEach-Object {
-    $exePath = $null
-    try { $exePath = $_.Path } catch {}
-    if ($exePath -and $exePath.StartsWith("$InstallDir\", [System.StringComparison]::OrdinalIgnoreCase)) {
-        Write-Host "Stopping running instance (PID $($_.Id))..."
-        Stop-Process -Id $_.Id -Force
-        $_.WaitForExit()
+    if (-not $downloaded) {
+        throw "Download failed from all mirrors."
     }
-}
 
-# 4. Mirror the package into the install directory, cleaning up files the new
-#    version no longer ships while preserving user data folders.
-Write-Host "Installing to $InstallDir"
-robocopy $stageDir $InstallDir /MIR /XD Config Logs /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) {
-    Write-Host "Failed to copy files (robocopy exit code $LASTEXITCODE)." -ForegroundColor Red
-    exit 1
-}
+    # 3. Stop only instances running from the install directory, so instances
+    #    running from a development folder are left alone.
+    Get-Process -Name $AppName -ErrorAction SilentlyContinue | ForEach-Object {
+        $exePath = $null
+        try { $exePath = $_.Path } catch {}
+        if ($exePath -and ($exePath -eq (Join-Path $InstallDir "$AppName.exe"))) {
+            Write-Host "Stopping running instance (PID $($_.Id))..."
+            Stop-Process -Id $_.Id -Force
+            $_.WaitForExit()
+        }
+    }
 
-Remove-Item -Recurse -Force $tempRoot
+    # Update shipped files and install missing templates without replacing custom ones.
+    Write-Host "Installing to $InstallDir"
+    robocopy $stageDir $InstallDir /E /XD Config Logs NewFiles /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Package copy failed ($LASTEXITCODE)." }
+    $templateDir = Join-Path $stageDir 'NewFiles'
+    if (Test-Path -LiteralPath $templateDir) {
+        robocopy $templateDir (Join-Path $InstallDir 'NewFiles') /E /XC /XN /XO /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "Template copy failed ($LASTEXITCODE)." }
+    }
+} finally {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force
+}
 
 # 5. Create the Start Menu shortcut.
 Write-Host "Creating Start Menu shortcut..."

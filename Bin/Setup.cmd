@@ -1,12 +1,8 @@
 @echo off
 setlocal
+set "JNE_RUNTIME_SCRIPT=%~dp0dotnet-install.ps1"
+echo Installing .NET 10 Desktop Runtime...
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $root=if($env:ProgramW6432){$env:ProgramW6432}else{$env:ProgramFiles}; $quote=[char]34; $script=$quote+$env:JNE_RUNTIME_SCRIPT+$quote; $dir=$quote+(Join-Path $root 'dotnet')+$quote; $p=Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$script,'-Channel','10.0','-Runtime','windowsdesktop','-Architecture','x64','-InstallDir',$dir; exit $p.ExitCode"
+if errorlevel 1 exit /b 1
 
-(fsutil dirty query %systemdrive% 1>nul 2>nul) || (echo Start-Process $env:ComSpec '/s /c "cd /d "%cd%" && "%~f0" %*"' -Verb RunAs -PassThru ^| Wait-Process> "%temp%\getadmin.ps1") && (powershell -ExecutionPolicy Bypass -File "%temp%\getadmin.ps1") && (exit /b)
-
-echo Installing .NET...
-powershell.exe -ExecutionPolicy Bypass -File "%~dp0dotnet-install.ps1" -Channel 10.0 -Runtime windowsdesktop -Architecture x64
-
-echo Starting application...
 start "" "%~dp0JeekNoteExplorer.exe"
-
-endlocal

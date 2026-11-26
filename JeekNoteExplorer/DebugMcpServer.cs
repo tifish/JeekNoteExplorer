@@ -80,6 +80,7 @@ static class DebugMcpServer
         });
 
         host.AddTool("control_tree", ControlTreeAsync);
+        host.AddTool("probe_file_drop", async _ => McpHost.ToolText((string)(await OnUiAsync(ProbeFileDrop))!));
         host.AddTool("screenshot", _ => ScreenshotAsync());
         return host;
     }
@@ -94,7 +95,7 @@ static class DebugMcpServer
             $"Unknown root '{name}'. Available roots: MainForm, Settings, RootFolder."),
     };
 
-    private static Task<object?> OnUiAsync(Func<object?> func)
+    private static async Task<object?> OnUiAsync(Func<object?> func)
     {
         var form = MainForm.Instance;
         if (form == null || !form.IsHandleCreated)
@@ -102,8 +103,12 @@ static class DebugMcpServer
 
         var completion = new TaskCompletionSource<object?>(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var cancellation = timeout.Token;
         form.BeginInvoke(() =>
         {
+            if (cancellation.IsCancellationRequested)
+                return;
             try
             {
                 completion.SetResult(func());
@@ -113,7 +118,14 @@ static class DebugMcpServer
                 completion.SetException(ex);
             }
         });
-        return completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        try
+        {
+            return await completion.Task.WaitAsync(cancellation).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            throw new TimeoutException("Timed out waiting for the UI thread.");
+        }
     }
 
     private static string BuildDescribeText()
@@ -213,6 +225,36 @@ static class DebugMcpServer
 
         foreach (Control child in control.Controls)
             AppendControl(sb, child, depth + 1, maxDepth, ref count);
+    }
+
+    private static string ProbeFileDrop()
+    {
+        var root = Directory.CreateTempSubdirectory("JeekNoteExplorer-");
+        try
+        {
+            var dest = root.CreateSubdirectory("destination").FullName;
+            var source = root.CreateSubdirectory("folder").FullName;
+            var note = Path.Combine(source, "note.txt");
+            File.WriteAllText(note, "probe");
+            var data = new DataObject(DataFormats.FileDrop, new[] { source });
+            ShellFile.Paste(data, dest);
+            var copied = Path.Combine(dest, "folder", "note.txt");
+            if (!File.Exists(note) || File.ReadAllText(copied) != "probe")
+                throw new IOException("Directory copy failed.");
+
+            data = new DataObject(DataFormats.FileDrop, new[] { copied });
+            using var move = new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Move));
+            data.SetData("Preferred DropEffect", move);
+            ShellFile.Paste(data, dest);
+            if (File.Exists(copied) || File.ReadAllText(Path.Combine(dest, "note.txt")) != "probe")
+                throw new IOException("File move failed.");
+
+            return "Directory copy and file move passed.";
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     private static async Task<JsonObject> ScreenshotAsync()

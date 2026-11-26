@@ -28,6 +28,7 @@ public static class DebugMcpContract
             new() { ["path"] = Prop("string", "Object path to inspect.") }, ["path"]),
         Tool("control_tree", "Dump the WinForms control tree below a control.",
             new() { ["path"] = Prop("string", "Starting Control path (default MainForm)."), ["max_depth"] = Prop("integer", "Maximum depth (default 12).") }),
+        Tool("probe_file_drop", "Exercise file and folder paste with temporary files and an in-memory clipboard.", new()),
         Tool("screenshot", "Render the main window to PNG.", new()),
         Tool("read_logs", "Read the current app log tail.",
             new() { ["lines"] = Prop("integer", "Lines, 1-2000 (default 200)."), ["filter"] = Prop("string", "Case-insensitive filter.") }));

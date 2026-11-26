@@ -21,36 +21,10 @@ class Document
         Id = _idCounter++;
     }
 
-    public string Name { get; set; } = "";
+    public string Name { get; init; } = "";
 
-    private string _fullPath = "";
-
-    public string FullPath
-    {
-        get => _fullPath;
-        set
-        {
-            if (_fullPath == value)
-                return;
-
-            _fullPath = value;
-            AssetsPath = "";
-        }
-    }
-
-    private string _assetsPath = "";
-
-    public string AssetsPath
-    {
-        get
-        {
-            if (_assetsPath == "")
-                _assetsPath = Path.ChangeExtension(FullPath, ".assets");
-
-            return _assetsPath;
-        }
-        private set => _assetsPath = value;
-    }
+    public string FullPath { get; set; } = "";
+    public string AssetsPath => Path.ChangeExtension(FullPath, ".assets");
 
     public Folder? Parent { get; set; }
     public virtual bool IsFile => true;
@@ -60,6 +34,8 @@ class Document
     {
         return (Folder)this;
     }
+
+    private string? _pinyinName;
 
     public bool MatchFilter(List<string> filters)
     {
@@ -73,45 +49,38 @@ class Document
         )
             return true;
 
-        var pinyinName = Pinyin.GetInitials(Name);
+        _pinyinName ??= Pinyin.GetInitials(Name);
         return filters.All(filter =>
-            pinyinName.Contains(filter, StringComparison.InvariantCultureIgnoreCase)
+            _pinyinName.Contains(filter, StringComparison.InvariantCultureIgnoreCase)
         );
-    }
-
-    public void Delete()
-    {
-        if (Parent == null)
-            return;
-
-        if (IsFile)
-            Parent.Files.Remove(this);
-        else
-            Parent.SubFolders.Remove(ToFolder());
-
-        Parent = null;
     }
 
     public bool OpenFile()
     {
-        if (IsFile && File.Exists(FullPath))
+        if (!IsFile || !File.Exists(FullPath))
+            return false;
+        try
         {
             Process.Start(new ProcessStartInfo(FullPath) { UseShellExecute = true });
             return true;
         }
-
-        return false;
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Log.ZLogError(ex, $"Could not open {FullPath}");
+            MessageBox.Show(ex.Message, "Open note", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
     }
 
-    public bool OpenFolder()
+    // Several files can have the same basename. Their shared assets must stay in place.
+    private bool OwnsAssets()
     {
-        if (IsFolder && Directory.Exists(FullPath))
-        {
-            Process.Start(new ProcessStartInfo(FullPath) { UseShellExecute = true });
-            return true;
-        }
-
-        return false;
+        if (!Directory.Exists(AssetsPath))
+            return false;
+        var stem = Path.GetFileNameWithoutExtension(Name);
+        return !Directory.EnumerateFiles(Path.GetDirectoryName(FullPath)!).Any(path =>
+            !string.Equals(Path.GetFileName(path), Name, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetFileNameWithoutExtension(path), stem, StringComparison.OrdinalIgnoreCase));
     }
 
     public bool DeleteInFileSystem()
@@ -120,16 +89,17 @@ class Document
         {
             if (IsFile)
             {
+                var deleteAssets = OwnsAssets();
                 FileSystem.DeleteFile(
                     FullPath,
                     UIOption.AllDialogs,
-                    RecycleOption.SendToRecycleBin
+                    RecycleOption.SendToRecycleBin, UICancelOption.ThrowException
                 );
-                if (Directory.Exists(AssetsPath))
+                if (deleteAssets && Directory.Exists(AssetsPath))
                     FileSystem.DeleteDirectory(
                         AssetsPath,
                         UIOption.AllDialogs,
-                        RecycleOption.SendToRecycleBin
+                        RecycleOption.SendToRecycleBin, UICancelOption.ThrowException
                     );
             }
             else
@@ -137,11 +107,15 @@ class Document
                 FileSystem.DeleteDirectory(
                     FullPath,
                     UIOption.AllDialogs,
-                    RecycleOption.SendToRecycleBin
+                    RecycleOption.SendToRecycleBin, UICancelOption.ThrowException
                 );
             }
 
             return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch (Exception e)
         {
@@ -150,59 +124,88 @@ class Document
         }
     }
 
-    private static readonly Encoding UTF8WithBOM = new UTF8Encoding(true);
+    public static bool IsValidName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || name.EndsWith('.') || name.EndsWith(' '))
+            return false;
+        // Windows also reserves device names when followed by a file extension.
+        var stem = name.Split('.', 2)[0].TrimEnd(' ').ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")
+            return false;
+        return !(stem.Length == 4 && stem[..3] is ("COM" or "LPT") && "123456789¹²³".Contains(stem[3]));
+    }
 
     public bool RenameInFileSystem(string newName)
     {
+        if (!IsValidName(newName))
+            return false;
+        if (newName == Name)
+            return true;
+
+        var newPath = Path.Combine(Path.GetDirectoryName(FullPath)!, newName);
         try
         {
-            var onlyCaseChanged = string.Equals(Name, newName, StringComparison.OrdinalIgnoreCase);
-            var newPath = Path.Join(Path.GetDirectoryName(FullPath)!, newName);
-
-            if (IsFile)
+            if (IsFolder)
             {
-                if (!File.Exists(FullPath))
-                    return false;
-
-                if (Directory.Exists(AssetsPath))
-                {
-                    var newAssetsPath = Path.ChangeExtension(newPath, ".assets");
-                    if (onlyCaseChanged)
-                        RootFolder.IgnoreNextFileDeletedEventCount++;
-                    Directory.Move(AssetsPath, newAssetsPath);
-
-                    var ext = Path.GetExtension(FullPath);
-                    if (ext == ".md")
-                    {
-                        var oldAssetsName = Path.GetFileName(AssetsPath);
-                        var newAssetsName = Path.GetFileName(newAssetsPath);
-
-                        var content = File.ReadAllText(FullPath);
-                        content = content.Replace(oldAssetsName, newAssetsName);
-                        File.WriteAllText(FullPath, content, UTF8WithBOM);
-                    }
-                }
-
-                if (onlyCaseChanged)
-                    RootFolder.IgnoreNextFileDeletedEventCount++;
-                File.Move(FullPath, newPath);
-            }
-            else
-            {
-                if (onlyCaseChanged)
-                    RootFolder.IgnoreNextFileDeletedEventCount++;
                 Directory.Move(FullPath, newPath);
+                return true;
+            }
+
+            // Move the note first: a destination collision must leave both its contents
+            // and its companion directory untouched.
+            var newAssets = Path.ChangeExtension(newPath, ".assets");
+            var moveAssets = AssetsPath != newAssets && Directory.Exists(AssetsPath);
+            if (moveAssets && !OwnsAssets())
+                throw new IOException("Another note shares this assets directory.");
+            File.Move(FullPath, newPath);
+            var assetsMoved = false;
+            try
+            {
+                if (moveAssets)
+                {
+                    Directory.Move(AssetsPath, newAssets);
+                    assetsMoved = true;
+                    if (Path.GetExtension(FullPath).Equals(".md", StringComparison.OrdinalIgnoreCase))
+                        RenameAssetReferences(newPath, Path.GetFileName(AssetsPath), Path.GetFileName(newAssets));
+                }
+            }
+            catch
+            {
+                try
+                {
+                    if (assetsMoved)
+                        Directory.Move(newAssets, AssetsPath);
+                }
+                finally
+                {
+                    File.Move(newPath, FullPath);
+                }
+                throw;
             }
 
             return true;
         }
         catch (Exception ex)
         {
-            Log.ZLogError(
-                ex,
-                $"Failed to rename {(IsFile ? "file" : "directory")} {FullPath} to {newName}"
-            );
+            Log.ZLogError(ex, $"Failed to rename {FullPath} to {newName}");
             return false;
+        }
+    }
+
+    private static void RenameAssetReferences(string path, string oldName, string newName)
+    {
+        string content;
+        Encoding encoding;
+        using (var reader = new StreamReader(path, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true))
+        {
+            content = reader.ReadToEnd();
+            encoding = reader.CurrentEncoding;
+        }
+        if (content.Contains(oldName, StringComparison.Ordinal))
+        {
+            var bytes = encoding.GetBytes(content.Replace(oldName, newName));
+            SharedDataFile.WriteAllBytesAtomic(path, [.. encoding.GetPreamble(), .. bytes]);
         }
     }
 

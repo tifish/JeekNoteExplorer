@@ -15,7 +15,7 @@ static class Program
         ApplicationConfiguration.Initialize();
         Application.SetColorMode(SystemColorMode.System);
 
-        var mainForm = new MainForm();
+        using var mainForm = new MainForm();
         DebugMcpServer.Start();
         try
         {
@@ -23,6 +23,8 @@ static class Program
         }
         finally
         {
+            RootFolder.Stop();
+            AppSettings.StopRoamingWatcher();
             DebugMcpServer.Stop();
             LogManager.Shutdown();
         }

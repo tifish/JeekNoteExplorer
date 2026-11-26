@@ -28,7 +28,6 @@ namespace JeekNoteExplorer
         /// </summary>
         private void InitializeComponent()
         {
-            Hotkey hotkey1 = new Hotkey();
             tableLayoutPanel1 = new TableLayoutPanel();
             label1 = new Label();
             noteFolderTextBox = new TextBox();
@@ -112,23 +111,10 @@ namespace JeekNoteExplorer
             //
             // wakeUpHotkeyInputBox
             //
-            wakeUpHotkeyInputBox.Alt = false;
-            wakeUpHotkeyInputBox.Control = false;
-            hotkey1.Alt = false;
-            hotkey1.Control = false;
-            hotkey1.KeyCode = Keys.None;
-            hotkey1.Shift = false;
-            hotkey1.Windows = false;
-            wakeUpHotkeyInputBox.Hotkey = hotkey1;
-            wakeUpHotkeyInputBox.KeyCode = Keys.None;
             wakeUpHotkeyInputBox.Location = new Point(169, 40);
             wakeUpHotkeyInputBox.Name = "wakeUpHotkeyInputBox";
-            wakeUpHotkeyInputBox.Shift = false;
-            wakeUpHotkeyInputBox.ShortcutsEnabled = false;
             wakeUpHotkeyInputBox.Size = new Size(428, 29);
             wakeUpHotkeyInputBox.TabIndex = 2;
-            wakeUpHotkeyInputBox.Windows = false;
-            wakeUpHotkeyInputBox.WordWrap = false;
             //
             // storageLabel
             //

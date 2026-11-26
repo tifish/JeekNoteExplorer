@@ -1,8 +1,8 @@
 ﻿using System.Globalization;
 using JeekTools;
 using Microsoft.Extensions.Logging;
-using NHotkey;
-using NHotkey.WindowsForms;
+using System.Runtime.InteropServices;
+using System.ComponentModel;
 using ZLogger;
 
 namespace JeekNoteExplorer;
@@ -33,38 +33,80 @@ partial class MainForm : Form
         AppSettings.StartRoamingWatcher();
     }
 
-    public void RegisterWakeUpHotkey(Hotkey hotkey)
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr window, int id);
+
+    private string? _registeredHotkey;
+    private int _hotkeyId;
+
+    internal string? RegisteredWakeUpHotkey => _hotkeyId == 0 ? null : _registeredHotkey;
+
+    public bool RegisterWakeUpHotkey(Hotkey? hotkey)
     {
-        try
+        if (hotkey == null)
         {
-            HotkeyManager.Current.AddOrReplace(
-                "OpenJeekNote",
-                hotkey.ToKeys(),
-                OnOpenJeekNoteHotkeyPressed
-            );
+            if (_hotkeyId != 0)
+                UnregisterHotKey(Handle, _hotkeyId);
+            _hotkeyId = 0;
+            _registeredHotkey = null;
+            return true;
         }
-        catch (HotkeyAlreadyRegisteredException ex)
+        var name = hotkey.ToString();
+        if (_hotkeyId != 0 && _registeredHotkey == name)
+            return true;
+        if (hotkey.KeyCode == Keys.None)
+            return false;
+
+        // Register the replacement before releasing the working shortcut.
+        var nextId = _hotkeyId == 1 ? 2 : 1;
+        uint modifiers = (hotkey.Alt ? 1u : 0) | (hotkey.Control ? 2u : 0)
+            | (hotkey.Shift ? 4u : 0) | (hotkey.Windows ? 8u : 0);
+        if (!RegisterHotKey(Handle, nextId, modifiers, (uint)hotkey.KeyCode))
         {
-            Log.ZLogError(ex, $"Hotkey {hotkey} is already registered");
-            MessageBox.Show($"Hotkey {hotkey} is already registered");
+            var error = new Win32Exception(Marshal.GetLastWin32Error());
+            Log.ZLogWarning(error, $"Could not register hotkey {hotkey}");
+            notifyIcon.ShowBalloonTip(4000, Text, $"Could not register {hotkey}: {error.Message}", ToolTipIcon.Warning);
+            return false;
         }
-        catch (Exception ex)
-        {
-            Log.ZLogError(ex, $"Failed to register hotkey {hotkey}");
-            MessageBox.Show($"Failed to register hotkey {hotkey}");
-        }
+        if (_hotkeyId != 0)
+            UnregisterHotKey(Handle, _hotkeyId);
+        _hotkeyId = nextId;
+        _registeredHotkey = name;
+        return true;
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (_hotkeyId != 0)
+            UnregisterHotKey(Handle, _hotkeyId);
+        _hotkeyId = 0;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (_registeredHotkey != null)
+            RegisterWakeUpHotkey(Hotkey.Parse(_registeredHotkey));
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_HOTKEY = 0x0312;
+        if (m.Msg == WM_HOTKEY && _hotkeyId != 0 && m.WParam == _hotkeyId)
+            ShowApp();
+        else
+            base.WndProc(ref m);
     }
 
     private void RootFolderOnChanged(object? sender, EventArgs e)
     {
         RefreshTree();
-    }
-
-    private void OnOpenJeekNoteHotkeyPressed(object? sender, HotkeyEventArgs e)
-    {
-        ShowApp();
-
-        e.Handled = true;
     }
 
     private void ShowApp()
@@ -78,7 +120,9 @@ partial class MainForm : Form
     private string _selectedPathAfterRefresh = "";
     private string _selectedPathBeforeFilter = "";
     private List<Document> _filteredDocuments = [];
-    private Dictionary<int, int> _filteredDocumentsIdIndexMap = [];
+    private List<Document> _previousDocuments = [];
+    private bool _wasGlobalFilter;
+    private readonly Dictionary<int, int> _filteredDocumentsIdIndexMap = [];
 
     /// <summary>
     ///     There are 3 modes of refreshing the tree:
@@ -89,11 +133,11 @@ partial class MainForm : Form
     private void RefreshTree()
     {
         var selectedPathPassed = false;
+        int? firstMatchId = null;
         var filteredNodeIdBeforeSelectedNode = -1;
         var filteredNodeIdAfterSelectedNode = -1;
 
-        // Only save expanded paths when no filter => has filter
-        var hasFilter = filterTextBox.Text != "";
+        var hasFilter = _filters.Count != 0;
         var filterAll = filterAllCheckBox.Checked;
 
         noteTreeView.BeginUpdate();
@@ -101,29 +145,29 @@ partial class MainForm : Form
         try
         {
             // Save selected path before filter, which will be used in filter current mode
-            if (filterTextBox.Text.Length == 1 && _selectedPathBeforeFilter == "")
+            if (hasFilter && _selectedPathBeforeFilter == "")
             {
-                _selectedPathBeforeFilter = noteTreeView.SelectedNode?.GetDocument().FullPath ?? "";
+                _selectedPathBeforeFilter = (noteTreeView.SelectedNode?.Tag as Document)?.FullPath ?? "";
             }
-            else if (filterTextBox.Text.Length == 0)
+            else if (!hasFilter)
             {
                 _selectedPathBeforeFilter = "";
-                _filteredDocuments.Clear();
-                _filteredDocumentsIdIndexMap.Clear();
             }
 
             // _selectedPathAfterRefresh can be specified to select the nearest node after refresh.
             // If it's not specified, use the current selected node.
-            if (_selectedPathAfterRefresh == "" && noteTreeView.SelectedNode != null)
-                _selectedPathAfterRefresh = noteTreeView.SelectedNode.GetDocument().FullPath;
+            if (_selectedPathAfterRefresh == "" && noteTreeView.SelectedNode?.Tag is Document selected)
+                _selectedPathAfterRefresh = selected.FullPath;
 
+            (_previousDocuments, _filteredDocuments) = (_filteredDocuments, _previousDocuments);
             _filteredDocuments.Clear();
             _filteredDocumentsIdIndexMap.Clear();
 
             // No filter or filter all
             if (!hasFilter || filterAll)
             {
-                if (AddFolderDocuments(RootFolder.Root, _filteredDocuments, true))
+                AddFolderDocuments(RootFolder.Root, _filteredDocuments, true);
+                if (hasFilter)
                 {
                     for (var i = 0; i < _filteredDocuments.Count; i++)
                         _filteredDocumentsIdIndexMap[_filteredDocuments[i].Id] = i;
@@ -134,9 +178,16 @@ partial class MainForm : Form
 
             // Load documents into noteTreeView
             int getId(Document x) => x.Id;
-            int? getParentId(Document x) => x.Parent?.Id > 0 ? x.Parent.Id : null;
+            int? getParentId(Document x) => x.Parent == RootFolder.Root ? null : x.Parent?.Id;
             string getDisplayName(Document x) => x.Name;
-            noteTreeView.LoadItems(_filteredDocuments, getId, getParentId, getDisplayName);
+            var globalFilter = hasFilter && filterAll;
+            var sameResults = globalFilter && _previousDocuments.SequenceEqual(_filteredDocuments);
+            _previousDocuments.Clear();
+            if (!sameResults)
+                noteTreeView.LoadItems(_filteredDocuments, getId, getParentId, getDisplayName);
+            if (globalFilter && (!sameResults || !_wasGlobalFilter))
+                noteTreeView.ExpandAll();
+            _wasGlobalFilter = globalFilter;
         }
         finally
         {
@@ -145,10 +196,10 @@ partial class MainForm : Form
             // Select node after refresh
             if (filteredNodeIdAfterSelectedNode != -1)
                 noteTreeView.SelectedNode = noteTreeView.GetNode(filteredNodeIdAfterSelectedNode);
-            else if (filteredNodeIdBeforeSelectedNode != -1)
+            else if (selectedPathPassed && filteredNodeIdBeforeSelectedNode != -1)
                 noteTreeView.SelectedNode = noteTreeView.GetNode(filteredNodeIdBeforeSelectedNode);
-            else if (noteTreeView.Nodes.Count > 0)
-                noteTreeView.SelectedNode = noteTreeView.Nodes[0];
+            else if (firstMatchId is int first)
+                noteTreeView.SelectedNode = noteTreeView.GetNode(first);
 
             noteTreeView.SelectedNode?.EnsureVisible();
             _selectedPathAfterRefresh = "";
@@ -174,11 +225,12 @@ partial class MainForm : Form
                 if (doc.MatchFilter(_filters))
                 {
                     documents.Add(doc);
+                    firstMatchId ??= doc.Id;
                     filterMatched = true;
                     hasAddedDoc = true;
 
                     // Select next node if current selected node doesn't match the filter
-                    if (selectedPathPassed)
+                    if (selectedPathPassed || _selectedPathAfterRefresh == "")
                     {
                         if (filteredNodeIdAfterSelectedNode == -1)
                             filteredNodeIdAfterSelectedNode = doc.Id;
@@ -236,7 +288,8 @@ partial class MainForm : Form
             documents.AddRange(parentFolders);
 
             // Add all documents in the current folder with filter
-            AddFolderDocuments(doc.Parent!, documents, false);
+            if (!AddFolderDocuments(doc.Parent ?? RootFolder.Root, documents, false))
+                documents.Clear();
         }
     }
 
@@ -254,9 +307,7 @@ partial class MainForm : Form
         if (!doc.IsFile)
             return false;
 
-        doc.OpenFile();
-
-        return true;
+        return doc.OpenFile();
     }
 
     private bool OpenFolderNode()
@@ -267,9 +318,11 @@ partial class MainForm : Form
         if (!noteTreeView.SelectedNode.IsFolder())
             return false;
 
-        _selectedPathAfterRefresh = noteTreeView.SelectedNode.GetDocument().FullPath;
-
-        filterTextBox.Text = "";
+        if (filterTextBox.Text != "")
+        {
+            _selectedPathAfterRefresh = noteTreeView.SelectedNode.GetDocument().FullPath;
+            filterTextBox.Clear();
+        }
         if (noteTreeView.SelectedNode == null)
             return true;
 
@@ -314,25 +367,25 @@ partial class MainForm : Form
 
             // Up and Down to navigate matching nodes
             case { KeyCode: Keys.Up, Control: false, Alt: false, Shift: false }:
-                if (NoteTreeViewUp())
+                if (NavigateMatches(-1, 1))
                     e.Handled = true;
                 break;
 
             // Up and Down to navigate matching nodes
             case { KeyCode: Keys.Down, Control: false, Alt: false, Shift: false }:
-                if (NoteTreeViewDown())
+                if (NavigateMatches(1, 1))
                     e.Handled = true;
                 break;
 
             // PageUp and PageDown to navigate matching nodes
             case { KeyCode: Keys.PageUp, Control: false, Alt: false, Shift: false }:
-                if (NoteTreeViewPageUp())
+                if (NavigateMatches(-1, noteTreeView.VisibleCount))
                     e.Handled = true;
                 break;
 
             // PageUp and PageDown to navigate matching nodes
             case { KeyCode: Keys.PageDown, Control: false, Alt: false, Shift: false }:
-                if (NoteTreeViewPageDown())
+                if (NavigateMatches(1, noteTreeView.VisibleCount))
                     e.Handled = true;
                 break;
 
@@ -377,127 +430,30 @@ partial class MainForm : Form
         }
     }
 
-    private bool NoteTreeViewUp()
+    private bool NavigateMatches(int direction, int count)
     {
-        if (filterTextBox.Text == "")
-            return false;
-        if (noteTreeView.SelectedNode == null)
-            return false;
-        if (!filterAllCheckBox.Checked)
+        if (_filters.Count == 0 || !filterAllCheckBox.Checked
+            || noteTreeView.SelectedNode?.Tag is not Document selected)
             return false;
 
-        var selectedDoc = noteTreeView.SelectedNode.GetDocument();
-        var index = _filteredDocumentsIdIndexMap[selectedDoc.Id] - 1;
-
-        while (index >= 0)
+        TreeNode? target = null;
+        var remaining = Math.Max(1, count);
+        for (var i = _filteredDocumentsIdIndexMap[selected.Id] + direction;
+             i >= 0 && i < _filteredDocuments.Count; i += direction)
         {
-            var doc = _filteredDocuments[index];
-            if (doc.MatchFilter(_filters))
-            {
-                noteTreeView.SelectedNode = noteTreeView.GetNode(doc.Id);
-                noteTreeView.SelectedNode.EnsureVisible();
-                break;
-            }
-
-            index--;
-        }
-
-        return true;
-    }
-
-    private bool NoteTreeViewDown()
-    {
-        if (filterTextBox.Text == "")
-            return false;
-        if (noteTreeView.SelectedNode == null)
-            return false;
-        if (!filterAllCheckBox.Checked)
-            return false;
-
-        var selectedDoc = noteTreeView.SelectedNode.GetDocument();
-        var index = _filteredDocumentsIdIndexMap[selectedDoc.Id] + 1;
-
-        while (index < _filteredDocuments.Count)
-        {
-            var doc = _filteredDocuments[index];
-            if (doc.MatchFilter(_filters))
-            {
-                noteTreeView.SelectedNode = noteTreeView.GetNode(doc.Id);
-                noteTreeView.SelectedNode.EnsureVisible();
-                break;
-            }
-
-            index++;
-        }
-
-        return true;
-    }
-
-    private bool NoteTreeViewPageUp()
-    {
-        if (filterTextBox.Text == "")
-            return false;
-        if (noteTreeView.SelectedNode == null)
-            return false;
-        if (!filterAllCheckBox.Checked)
-            return false;
-
-        var selectedDoc = noteTreeView.SelectedNode.GetDocument();
-        // Get how many notes show in the current page
-        var pageSize = noteTreeView.ClientSize.Height / noteTreeView.ItemHeight;
-        var index = _filteredDocumentsIdIndexMap[selectedDoc.Id] - 1;
-        if (index < 0)
-            return true;
-
-        TreeNode? node = null;
-        for (int i = 0; i < pageSize; i++)
-        {
-            var doc = _filteredDocuments[index];
-            node = noteTreeView.GetNode(doc.Id);
-            node.EnsureVisible();
-
-            index--;
-            if (index < 0)
+            var doc = _filteredDocuments[i];
+            if (!doc.MatchFilter(_filters))
+                continue;
+            target = noteTreeView.GetNode(doc.Id);
+            if (--remaining == 0)
                 break;
         }
 
-        if (node != null)
-            noteTreeView.SelectedNode = node;
-
-        return true;
-    }
-
-    private bool NoteTreeViewPageDown()
-    {
-        if (filterTextBox.Text == "")
-            return false;
-        if (noteTreeView.SelectedNode == null)
-            return false;
-        if (!filterAllCheckBox.Checked)
-            return false;
-
-        var selectedDoc = noteTreeView.SelectedNode.GetDocument();
-        // Get how many notes show in the current page
-        var pageSize = noteTreeView.ClientSize.Height / noteTreeView.ItemHeight;
-        var index = _filteredDocumentsIdIndexMap[selectedDoc.Id] + 1;
-        if (index >= _filteredDocuments.Count)
-            return true;
-
-        TreeNode? node = null;
-        for (int i = 0; i < pageSize; i++)
+        if (target != null)
         {
-            var doc = _filteredDocuments[index];
-            node = noteTreeView.GetNode(doc.Id);
-            node.EnsureVisible();
-
-            index++;
-            if (index >= _filteredDocuments.Count)
-                break;
+            noteTreeView.SelectedNode = target;
+            target.EnsureVisible();
         }
-
-        if (node != null)
-            noteTreeView.SelectedNode = node;
-
         return true;
     }
 
@@ -510,21 +466,21 @@ partial class MainForm : Form
     }
 
     private bool _isCreating;
+    internal bool IsEditingNode => _isCreating || noteTreeView.SelectedNode?.IsEditing == true;
 
     private void CreateNewFileOrDirectory(bool isFile)
     {
-        if (noteTreeView.SelectedNode == null)
-            return;
-        if (noteTreeView.SelectedNode.IsEditing)
+        if (IsEditingNode || !Directory.Exists(RootFolder.Root.FullPath))
             return;
 
+        noteTreeView.Focus();
         var selectedNode = noteTreeView.SelectedNode;
-        var parentNode = selectedNode.IsFolder() ? selectedNode : selectedNode.Parent;
+        var parentNode = selectedNode?.IsFolder() == true ? selectedNode : selectedNode?.Parent;
         var parentPath = parentNode?.GetDocument().FullPath ?? RootFolder.Root.FullPath;
         var parentNodes = parentNode == null ? noteTreeView.Nodes : parentNode.Nodes;
         var newNode = new TreeNode();
         parentNodes.Add(newNode);
-        selectedNode.Expand();
+        parentNode?.Expand();
         noteTreeView.SelectedNode = newNode;
 
         _isCreating = true;
@@ -536,15 +492,24 @@ partial class MainForm : Form
         void OnNoteTreeViewOnAfterLabelEdit(object? sender, NodeLabelEditEventArgs e)
         {
             noteTreeView.AfterLabelEdit -= OnNoteTreeViewOnAfterLabelEdit;
+            e.CancelEdit = true;
 
             try
             {
                 if (e.Label == null || e.Node == null)
                     return;
+                if (!Document.IsValidName(e.Label))
+                {
+                    notifyIcon.ShowBalloonTip(4000, Text, "Enter a single file or folder name.", ToolTipIcon.Warning);
+                    return;
+                }
 
                 var newPath = Path.Combine(parentPath, e.Label);
                 if (File.Exists(newPath) || Directory.Exists(newPath))
+                {
+                    notifyIcon.ShowBalloonTip(4000, Text, "That name is already in use.", ToolTipIcon.Warning);
                     return;
+                }
 
                 try
                 {
@@ -555,7 +520,7 @@ partial class MainForm : Form
                         if (File.Exists(newFileTemplate))
                             File.Copy(newFileTemplate, newPath);
                         else
-                            File.WriteAllText(newPath, "");
+                            File.Open(newPath, FileMode.CreateNew, FileAccess.Write).Dispose();
                     }
                     else
                     {
@@ -568,6 +533,7 @@ partial class MainForm : Form
                         ex,
                         $"Failed to create {(isFile ? "file" : "directory")} {newPath}"
                     );
+                    notifyIcon.ShowBalloonTip(4000, Text, ex.Message, ToolTipIcon.Warning);
                     return;
                 }
 
@@ -605,7 +571,8 @@ partial class MainForm : Form
             noteTreeView.SelectedNode.NextVisibleNode ?? noteTreeView.SelectedNode.PrevVisibleNode;
         _selectedPathAfterRefresh = nextSelectedNode?.GetDocument().FullPath ?? "";
 
-        noteTreeView.SelectedNode.GetDocument().DeleteInFileSystem();
+        if (!noteTreeView.SelectedNode.GetDocument().DeleteInFileSystem())
+            _selectedPathAfterRefresh = "";
     }
 
     private bool CopySelectedNode()
@@ -632,10 +599,13 @@ partial class MainForm : Form
 
     private bool PasteSelectedNode()
     {
+        if (IsEditingNode || !Directory.Exists(RootFolder.Root.FullPath))
+            return false;
         if (noteTreeView.SelectedNode == null)
-            return false;
-        if (noteTreeView.SelectedNode.IsEditing)
-            return false;
+        {
+            ShellFile.Paste(RootFolder.Root.FullPath);
+            return true;
+        }
 
         noteTreeView.SelectedNode.GetDocument().PasteFromClipboard();
         return true;
@@ -669,25 +639,25 @@ partial class MainForm : Form
         if (filterText == "")
             _filters.Clear();
         else
-            _filters = filterText.Split(' ').ToList();
+            _filters = filterText.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
 
         RefreshTree();
 
-        filterTextBox.Visible = filterText != "";
+        filterTextBox.Visible = filterTextBox.Text.Length != 0;
     }
 
     private void settingsButton_Click(object sender, EventArgs e)
     {
         noteTreeView.Focus();
-        var settingsForm = new SettingsForm();
-        settingsForm.ShowDialog();
+        using var settingsForm = new SettingsForm();
+        settingsForm.ShowDialog(this);
     }
 
     private bool _isExiting;
 
     private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
     {
-        if (_isExiting)
+        if (_isExiting || e.CloseReason != CloseReason.UserClosing)
             return;
 
         e.Cancel = true;
@@ -776,7 +746,12 @@ partial class MainForm : Form
                 return;
 
             if (doc.RenameInFileSystem(e.Label))
+            {
+                _selectedPathAfterRefresh = Path.Combine(Path.GetDirectoryName(doc.FullPath)!, e.Label);
                 e.CancelEdit = false;
+            }
+            else
+                notifyIcon.ShowBalloonTip(4000, Text, "Rename failed. Check the name, destination and attached assets.", ToolTipIcon.Warning);
         }
         finally
         {
