@@ -10,6 +10,7 @@
   - Use dotnet-dump to analyze hangs and crashes.
   - Only attach to the current worktree's process, run the session with a timeout, and always detach when done.
 - Always use rebase and fast-forward for Git, never merge.
+- After verifying each change, automatically commit it and push the current branch to its upstream.
 - Use English for commit messages, keeping them to a brief sentence or two stating the purpose without elaborating on implementation details.
 - Commit and push a submodule before the parent commit that moves its pointer.
 - Do not copy runtime files from the source directory; keep and version-control them directly under the bin directory.
