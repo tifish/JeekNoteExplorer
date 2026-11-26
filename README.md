@@ -7,6 +7,10 @@ filterable tree, and pops up from the tray with a global hotkey (default ``Alt+`
 
 - Global wake-up hotkey, tray icon, type-to-filter tree with pinyin support.
 - Create / rename / delete / copy / cut / paste notes right in the tree.
+- Copying a note includes its sibling `<basename>.assets` folder. Cutting moves both
+  when the note owns the assets. If another file has the same basename, pasting in
+  JeekNoteExplorer moves the note and copies the shared assets. Explorer receives a
+  copy of both in that case. Pasting in the tree requires both destination names to be free.
 - The tree skips dot-prefixed names, companion folders ending in `.assets` or `_files`,
   and displays directory links without traversing their targets.
 - New-file templates: files in `NewFiles` (e.g. `.md`) seed newly created notes.

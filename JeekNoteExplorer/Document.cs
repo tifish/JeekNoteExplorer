@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text;
 using JeekTools;
 using Microsoft.Extensions.Logging;
@@ -77,9 +77,14 @@ class Document
     {
         if (!Directory.Exists(AssetsPath))
             return false;
-        var stem = Path.GetFileNameWithoutExtension(Name);
-        return !Directory.EnumerateFiles(Path.GetDirectoryName(FullPath)!).Any(path =>
-            !string.Equals(Path.GetFileName(path), Name, StringComparison.OrdinalIgnoreCase)
+        return !SharesAssets(FullPath);
+    }
+
+    internal static bool SharesAssets(string notePath)
+    {
+        var stem = Path.GetFileNameWithoutExtension(notePath);
+        return Directory.EnumerateFiles(Path.GetDirectoryName(notePath)!).Any(path =>
+            !string.Equals(path, notePath, StringComparison.OrdinalIgnoreCase)
             && string.Equals(Path.GetFileNameWithoutExtension(path), stem, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -209,15 +214,23 @@ class Document
         }
     }
 
-    public void CopyToClipboard()
+    internal DataObject CreateFileDrop(bool cut)
     {
-        ShellFile.Copy(FullPath);
+        var withAssets = IsFile && Directory.Exists(AssetsPath);
+        string[] paths = withAssets ? [FullPath, AssetsPath] : [FullPath];
+        // Explorer supports one effect for the entire drop. Keep shared source assets
+        // when pasting there; our own paste can move just the note.
+        var shellMove = cut && (!withAssets || !SharesAssets(FullPath));
+        var data = new DataObject(DataFormats.FileDrop, paths);
+        var effect = shellMove ? DragDropEffects.Move : DragDropEffects.Copy;
+        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes((int)effect)));
+        if (withAssets)
+            data.SetData(ShellFile.NotePairFormat, new MemoryStream([cut ? (byte)1 : (byte)0]));
+        return data;
     }
 
-    public void CutToClipboard()
-    {
-        ShellFile.Cut(FullPath);
-    }
+    public void CopyToClipboard() => Clipboard.SetDataObject(CreateFileDrop(false), copy: true);
+    public void CutToClipboard() => Clipboard.SetDataObject(CreateFileDrop(true), copy: true);
 
     public void PasteFromClipboard()
     {

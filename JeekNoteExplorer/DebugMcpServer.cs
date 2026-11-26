@@ -249,12 +249,82 @@ static class DebugMcpServer
             if (File.Exists(copied) || File.ReadAllText(Path.Combine(dest, "note.txt")) != "probe")
                 throw new IOException("File move failed.");
 
-            return "Directory copy and file move passed.";
+            ProbeNotePaste(root, root.CreateSubdirectory("note-target").FullName);
+            var crossVolume = !string.Equals(Path.GetPathRoot(root.FullName), Path.GetPathRoot(AppContext.BaseDirectory),
+                StringComparison.OrdinalIgnoreCase);
+            if (crossVolume)
+            {
+                var target = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $".paste-test-{Guid.NewGuid():N}"));
+                try { ProbeNotePaste(root, target.FullName); }
+                finally { target.Delete(recursive: true); }
+            }
+            return $"File, folder and note/asset paste checks passed. Cross-volume tested: {crossVolume}.";
         }
         finally
         {
             root.Delete(recursive: true);
         }
+    }
+
+    private static void ProbeNotePaste(DirectoryInfo root, string target)
+    {
+        var source = root.CreateSubdirectory(Guid.NewGuid().ToString("N"));
+        var note = new Document { Name = "example.md", FullPath = Path.Combine(source.FullName, "example.md") };
+        var targetNote = Path.Combine(target, note.Name);
+        var targetAssets = Path.ChangeExtension(targetNote, ".assets");
+        var text = "![image](example.assets/nested/image.png)";
+        File.WriteAllText(note.FullPath, text);
+        Directory.CreateDirectory(Path.Combine(note.AssetsPath, "nested"));
+        var image = Path.Combine("nested", "image.png");
+        File.WriteAllBytes(Path.Combine(note.AssetsPath, image), [1, 2, 3]);
+
+        void Paste(bool cut, bool expectFailure = false)
+        {
+            string? error = null;
+            ShellFile.Paste(note.CreateFileDrop(cut), target, message => error = message);
+            if ((error != null) != expectFailure)
+                throw new IOException(error ?? "Expected the paste to fail.");
+        }
+        void CheckTarget()
+        {
+            if (File.ReadAllText(targetNote) != text || !File.ReadAllBytes(Path.Combine(targetAssets, image)).SequenceEqual(new byte[] { 1, 2, 3 }))
+                throw new IOException("Pasted note or attachment changed.");
+        }
+
+        Directory.CreateDirectory(targetAssets);
+        Paste(cut: true, expectFailure: true);
+        if (File.Exists(targetNote) || !File.Exists(note.FullPath) || !Directory.Exists(note.AssetsPath))
+            throw new IOException("An assets collision changed the source or created a partial note.");
+        Directory.Delete(targetAssets);
+        File.WriteAllText(targetNote, "existing note");
+        Paste(cut: false, expectFailure: true);
+        if (File.ReadAllText(targetNote) != "existing note" || Directory.Exists(targetAssets))
+            throw new IOException("A note collision overwrote the destination or imported partial assets.");
+        File.Delete(targetNote);
+        using (File.Open(note.FullPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            Paste(cut: true, expectFailure: true);
+        if (Path.Exists(targetAssets) || Path.Exists(targetNote) || !File.Exists(Path.Combine(note.AssetsPath, image)))
+            throw new IOException("A failed cut did not restore the source assets.");
+
+        Paste(cut: false);
+        CheckTarget();
+        File.Delete(targetNote);
+        Directory.Delete(targetAssets, recursive: true);
+        var sibling = Path.ChangeExtension(note.FullPath, ".txt");
+        File.WriteAllText(sibling, text);
+        Paste(cut: true);
+        CheckTarget();
+        if (File.Exists(note.FullPath) || !File.Exists(sibling) || !File.Exists(Path.Combine(note.AssetsPath, image)))
+            throw new IOException("A shared cut did not preserve the other note's assets.");
+        File.Delete(sibling);
+        File.Move(targetNote, note.FullPath);
+        Directory.Delete(targetAssets, recursive: true);
+        File.SetAttributes(Path.Combine(note.AssetsPath, image), FileAttributes.ReadOnly);
+        Paste(cut: true);
+        CheckTarget();
+        File.SetAttributes(Path.Combine(targetAssets, image), FileAttributes.Normal);
+        if (File.Exists(note.FullPath) || Directory.Exists(note.AssetsPath))
+            throw new IOException("An exclusive cut left source entries.");
     }
 
     private static async Task<JsonObject> ScreenshotAsync()
