@@ -1,4 +1,5 @@
-﻿using JeekTools;
+using Avalonia.Threading;
+using JeekTools;
 using Microsoft.Extensions.Logging;
 using ZLogger;
 
@@ -12,9 +13,9 @@ static class RootFolder
 
     private static FileSystemWatcher? _watcher;
     private static readonly HashSet<string> PendingPaths = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly System.Windows.Forms.Timer RefreshTimer = new() { Interval = 100 };
+    private static readonly DispatcherTimer RefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private static bool _rescan;
-    private static readonly EnumerationOptions ScanOptions = new() { AttributesToSkip = 0 };
+    private static readonly EnumerationOptions ScanOptions = new() { AttributesToSkip = 0, IgnoreInaccessible = true };
 
     static RootFolder() => RefreshTimer.Tick += ApplyChanges;
 
@@ -32,7 +33,6 @@ static class RootFolder
                 {
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
                     IncludeSubdirectories = true,
-                    SynchronizingObject = MainForm.Instance,
                 };
                 _watcher.Created += OnPathChanged;
                 _watcher.Deleted += OnPathChanged;
@@ -63,28 +63,37 @@ static class RootFolder
 
     private static void OnWatcherError(object sender, ErrorEventArgs e)
     {
-        if (sender != _watcher)
-            return;
-        Log.ZLogWarning(e.GetException(), $"Rescanning {Root.FullPath} after watcher error");
-        _rescan = true;
-        RefreshTimer.Start();
+        var exception = e.GetException();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sender != _watcher)
+                return;
+            Log.ZLogWarning(exception, $"Rescanning {Root.FullPath} after watcher error");
+            _rescan = true;
+            RefreshTimer.Start();
+        });
     }
 
     private static void OnPathChanged(object sender, FileSystemEventArgs e)
     {
-        if (sender != _watcher)
-            return;
-        if (e is RenamedEventArgs renamed && !IsIgnored(Path.GetFileName(renamed.OldFullPath)))
-            PendingPaths.Add(renamed.OldFullPath);
-        if (!IsIgnored(Path.GetFileName(e.FullPath)))
-            PendingPaths.Add(e.FullPath);
-        if (PendingPaths.Count > 0)
-            RefreshTimer.Start();
+        var oldPath = e is RenamedEventArgs renamed ? renamed.OldFullPath : null;
+        var fullPath = e.FullPath;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sender != _watcher)
+                return;
+            if (oldPath != null && !IsIgnored(Path.GetFileName(oldPath)))
+                PendingPaths.Add(oldPath);
+            if (!IsIgnored(Path.GetFileName(fullPath)))
+                PendingPaths.Add(fullPath);
+            if (PendingPaths.Count > 0)
+                RefreshTimer.Start();
+        });
     }
 
     private static void ApplyChanges(object? sender, EventArgs e)
     {
-        if (MainForm.Instance?.IsEditingNode == true)
+        if (MainWindow.Instance?.IsEditingNode == true)
             return;
         RefreshTimer.Stop();
         if (_rescan)
@@ -114,6 +123,9 @@ static class RootFolder
         var relativePath = Path.GetRelativePath(Root.FullPath, fullPath);
         if (relativePath == ".")
             return Root;
+        if (Path.IsPathRooted(relativePath) || relativePath == ".."
+            || relativePath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            return null;
 
         Document? current = Root;
         foreach (var name in relativePath.Split(Path.DirectorySeparatorChar))

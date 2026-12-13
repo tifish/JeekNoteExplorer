@@ -8,9 +8,10 @@ obj/
 /.vscode
 /Bin/Logs
 /Bin/Config
-/Bin/Libs
 /Bin/*.exe
 /Bin/*.dll
 /Bin/*.json
 /Bin/*.pdb
 /PublishDirectory.txt
+/JeekNoteExplorer/bin/
+/artifacts/

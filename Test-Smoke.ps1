@@ -1,11 +1,26 @@
-﻿# Run against the current worktree's running Debug app.
+# Run against the current worktree's running Debug app.
 $ErrorActionPreference = 'Stop'
 $adapter = Join-Path $PSScriptRoot 'Bin\JeekNoteExplorerMcp.exe'
 
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$psi = [Diagnostics.ProcessStartInfo]::new($adapter, '--surface debug')
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.StandardOutputEncoding = $OutputEncoding
+$mcpProc = [Diagnostics.Process]::Start($psi)
+$mcpIn = [IO.StreamWriter]::new($mcpProc.StandardInput.BaseStream, $OutputEncoding)
+$mcpIn.AutoFlush = $true
+$script:reqId = 0
+
 function Invoke-DebugTool($name, $arguments) {
-    $request = @{ jsonrpc = '2.0'; id = 1; method = 'tools/call'; params = @{ name = $name; arguments = $arguments } }
+    $script:reqId++
+    $request = @{ jsonrpc = '2.0'; id = $script:reqId; method = 'tools/call'; params = @{ name = $name; arguments = $arguments } }
     $json = ConvertTo-Json $request -Depth 8 -Compress
-    $reply = ($json | & $adapter --surface debug) | ConvertFrom-Json
+    $mcpIn.WriteLine($json)
+    $line = $mcpProc.StandardOutput.ReadLine()
+    if (-not $line) { throw "Debug MCP adapter exited unexpectedly." }
+    $reply = $line | ConvertFrom-Json
     if ($reply.error) { throw $reply.error.message }
     if (-not $reply.result -or $reply.result.isError) { throw "Debug MCP failed: $($reply.result.content.text)" }
     $reply.result.content[0].text
@@ -34,19 +49,18 @@ function Wait-Value($path, $expected) {
     throw "Expected $path to be '$expected', got '$actual'."
 }
 
-$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $originalFolder = Read-Value 'Settings.NoteFolder'
 $originalFilter = Read-Value 'MainForm.#filterTextBox.Text'
-$originalFilterAll = Read-Value 'MainForm.#filterAllCheckBox.Checked'
+$originalFilterAll = Read-Value 'MainForm.#filterAllCheckBox.IsChecked'
 if (Read-Value 'MainForm.IsEditingNode') { throw 'Finish the current label edit before testing.' }
-$originalSelection = if (Read-Value 'MainForm.#noteTreeView.SelectedNode') {
-    Read-Value 'MainForm.#noteTreeView.SelectedNode.Tag.FullPath'
+$originalSelection = if (Read-Value 'MainForm.Selected') {
+    Read-Value 'MainForm.Selected.Doc.FullPath'
 }
 $fixture = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "JeekNoteExplorer-test-$([guid]::NewGuid())")).FullName
 try {
     $root = [IO.Directory]::CreateDirectory((Join-Path $fixture 'notes')).FullName
     Set-Value 'MainForm.#filterTextBox.Text' ''
-    Set-Value 'MainForm.#filterAllCheckBox.Checked' $true
+    Set-Value 'MainForm.#filterAllCheckBox.IsChecked' $true
     Set-Value 'Settings.NoteFolder' $root
 
     $source = [IO.Directory]::CreateDirectory((Join-Path $fixture 'incoming\sub')).FullName
@@ -62,11 +76,11 @@ try {
     [IO.Directory]::Move($hidden, $renamed)
     Wait-Value $child (Join-Path $renamed 'sub\needle.md')
     Set-Value 'MainForm.#filterTextBox.Text' 'needle'
-    Wait-Value 'MainForm.#noteTreeView.SelectedNode.Text' 'needle.md'
-    Wait-Value 'MainForm.#noteTreeView.Nodes[0].IsExpanded' $true
-    $nodeHandle = Read-Value 'MainForm.#noteTreeView.SelectedNode.Handle'
+    Wait-Value 'MainForm.Selected.Doc.Name' 'needle.md'
+    Wait-Value 'MainForm._rows[0].Expanded' $true
+    $selectedId = Read-Value 'MainForm.Selected.Doc.Id'
     Set-Value 'MainForm.#filterTextBox.Text' 'needle.md'
-    Wait-Value 'MainForm.#noteTreeView.SelectedNode.Handle' $nodeHandle
+    Wait-Value 'MainForm.Selected.Doc.Id' $selectedId
     Set-Value 'MainForm.#filterTextBox.Text' ''
 
     $note = Join-Path $root 'alpha.md'
@@ -81,16 +95,22 @@ try {
     $bytes = [IO.File]::ReadAllBytes((Join-Path $root 'beta.md'))
     if ([Text.Encoding]::UTF8.GetString($bytes) -cne 'beta.assets/image.png') { throw 'Content or encoding changed.' }
     if (-not [IO.Directory]::Exists((Join-Path $root 'beta.assets'))) { throw 'Assets were not renamed.' }
-    $null = Invoke-DebugTool 'probe_file_drop' @{}
+    $probeResult = Invoke-DebugTool 'probe_file_drop' @{}
+    Write-Host $probeResult
     Write-Host 'Watcher, filtering, note rename, assets and file-drop checks passed.'
 } finally {
     try {
         Set-Value 'MainForm.#filterTextBox.Text' ''
-        Set-Value 'MainForm._selectedPathAfterRefresh' ([string]$originalSelection)
+        if ($originalSelection) {
+            Set-Value 'MainForm._pendingSelection' ([string]$originalSelection)
+        }
         Set-Value 'Settings.NoteFolder' $originalFolder
-        Set-Value 'MainForm.#filterAllCheckBox.Checked' $originalFilterAll
-        Set-Value 'MainForm.#filterTextBox.Text' $originalFilter
+        Set-Value 'MainForm.#filterAllCheckBox.IsChecked' $originalFilterAll
+        Set-Value 'MainForm.#filterTextBox.Text' ([string]$originalFilter)
     } finally {
         Remove-Item -LiteralPath $fixture -Recurse -Force
+        try { $mcpIn.Dispose() } catch {}
+        try { if (-not $mcpProc.WaitForExit(2000)) { $mcpProc.Kill() } } catch {}
+        $mcpProc.Dispose()
     }
 }

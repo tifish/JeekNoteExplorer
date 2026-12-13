@@ -1,0 +1,11 @@
+<Project>
+  <!-- Some VS Build Tools versions print a vswhere diagnostic before the path.
+       Native AOT captures both as a semicolon-delimited linker command. -->
+  <Target Name="NormalizeNativeToolPaths" AfterTargets="SetupOSSpecificProps"
+          Condition="'$(PublishAot)' == 'true' and '$(OS)' == 'Windows_NT' and $(CppLinker.Contains(';'))">
+    <PropertyGroup>
+      <CppLinker>$(CppLinker.Substring($([MSBuild]::Add($(CppLinker.LastIndexOf(';')), 1))))</CppLinker>
+      <CppLibCreator>$([System.IO.Path]::Combine($([System.IO.Path]::GetDirectoryName('$(CppLinker)')), 'lib.exe'))</CppLibCreator>
+    </PropertyGroup>
+  </Target>
+</Project>

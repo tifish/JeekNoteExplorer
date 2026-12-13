@@ -1,163 +1,112 @@
-// 0.2 2025 Winston Feng
-// HotkeyInputBox 0.1 (c) 2011 Richard Z.H. Wang
-// MIT licensed.
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 
-using System.ComponentModel;
+namespace JeekNoteExplorer;
 
-namespace JeekNoteExplorer.Controls
+sealed class HotkeyInputBox : TextBox
 {
-    class HotkeyInputBox : TextBox
+    protected override Type StyleKeyOverride => typeof(TextBox);
+
+#if DEBUG
+    private void DebugKeyDown(Key key, KeyModifiers modifiers) =>
+        RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, KeyModifiers = modifiers });
+#endif
+
+    public HotkeyInputBox()
     {
-        public HotkeyInputBox()
+        IsReadOnly = true;
+        AddHandler(KeyDownEvent, CaptureKey, RoutingStrategies.Tunnel);
+    }
+
+    private void CaptureKey(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Tab) return;
+        e.Handled = true;
+        if (e.Key is Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.None) return;
+        Text = new Hotkey
         {
-            ShortcutsEnabled = false;
-            WordWrap = false;
-        }
-
-        [Browsable(false)]
-        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-        public Hotkey Hotkey
-        {
-            get;
-            set
-            {
-                field = value;
-                RefreshText();
-            }
-        } = new();
-
-        private void RefreshText()
-        {
-            Text = Hotkey.ToString();
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            if (e.Button != MouseButtons.None)
-                SelectAll();
-            base.OnMouseMove(e);
-        }
-
-        const int WM_KEYDOWN = 0x100;
-        const int WM_KEYUP = 0x101;
-        const int WM_SYSKEYDOWN = 0x104;
-        const int WM_SYSKEYUP = 0x105;
-
-        private readonly HashSet<Keys> _pressed = [];
-
-        protected override void OnLostFocus(EventArgs e)
-        {
-            _pressed.Clear();
-            base.OnLostFocus(e);
-        }
-
-        protected override bool ProcessKeyMessage(ref Message m)
-        {
-            var key = (Keys)(int)m.WParam;
-            if (m.Msg is WM_KEYUP or WM_SYSKEYUP)
-            {
-                _pressed.Remove(key);
-                if (key != Keys.PrintScreen)
-                    return true;
-            }
-            else if (m.Msg is not (WM_KEYDOWN or WM_SYSKEYDOWN))
-                return true;
-
-            if (_pressed.Count == 0 || SelectionLength > 0)
-                Hotkey = new Hotkey();
-            if (m.Msg is WM_KEYDOWN or WM_SYSKEYDOWN)
-                _pressed.Add(key);
-            if (key is Keys.Delete or Keys.Back)
-                Hotkey = new Hotkey();
-            else
-            {
-                Hotkey.Windows = _pressed.Contains(Keys.LWin) || _pressed.Contains(Keys.RWin);
-                Hotkey.Control = ModifierKeys.HasFlag(Keys.Control);
-                Hotkey.Shift = ModifierKeys.HasFlag(Keys.Shift);
-                Hotkey.Alt = ModifierKeys.HasFlag(Keys.Alt);
-                if (key is not (Keys.ShiftKey or Keys.ControlKey or Keys.Menu or Keys.LWin or Keys.RWin))
-                    Hotkey.KeyCode = key;
-            }
-            RefreshText();
-            Select(TextLength, 0);
-            return true;
-        }
+            KeyCode = e.Key,
+            Windows = e.KeyModifiers.HasFlag(KeyModifiers.Meta),
+            Control = e.KeyModifiers.HasFlag(KeyModifiers.Control),
+            Shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift),
+            Alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt),
+        }.ToString();
     }
 }
 
-public class Hotkey
+sealed class Hotkey
 {
-    public Keys KeyCode { get; set; }
-    public bool Windows { get; set; }
-    public bool Control { get; set; }
-    public bool Alt { get; set; }
-    public bool Shift { get; set; }
+    public Key KeyCode { get; set; }
+    public bool Windows, Control, Alt, Shift;
+    public uint Modifiers => (uint)((Alt ? 1 : 0) | (Control ? 2 : 0) | (Shift ? 4 : 0) | (Windows ? 8 : 0));
 
     public override string ToString()
     {
         return $"{(Windows ? "Win+" : "")}{(Control ? "Ctrl+" : "")}{(Alt ? "Alt+" : "")}{(Shift ? "Shift+" : "")}{KeyCodeToString(KeyCode)}";
     }
 
-    public static string KeyCodeToString(Keys keyCode)
+    public static string KeyCodeToString(Key keyCode)
     {
         return keyCode switch
         {
-            Keys.None => "",
-            Keys.Back => "Backspace",
-            Keys.Oemtilde => "`",
-            Keys.D0 => "0",
-            Keys.D1 => "1",
-            Keys.D2 => "2",
-            Keys.D3 => "3",
-            Keys.D4 => "4",
-            Keys.D5 => "5",
-            Keys.D6 => "6",
-            Keys.D7 => "7",
-            Keys.D8 => "8",
-            Keys.D9 => "9",
-            Keys.OemMinus => "-",
-            Keys.Oemplus => "=",
-            Keys.OemOpenBrackets => "[",
-            Keys.OemCloseBrackets => "]",
-            Keys.OemSemicolon => ";",
-            Keys.OemQuotes => "'",
-            Keys.OemPipe => "\\",
-            Keys.Oemcomma => ",",
-            Keys.OemPeriod => ".",
-            Keys.Oem2 => "/",
+            Key.None => "",
+            Key.Back => "Backspace",
+            Key.OemTilde => "`",
+            Key.D0 => "0",
+            Key.D1 => "1",
+            Key.D2 => "2",
+            Key.D3 => "3",
+            Key.D4 => "4",
+            Key.D5 => "5",
+            Key.D6 => "6",
+            Key.D7 => "7",
+            Key.D8 => "8",
+            Key.D9 => "9",
+            Key.OemMinus => "-",
+            Key.OemPlus => "=",
+            Key.OemOpenBrackets => "[",
+            Key.OemCloseBrackets => "]",
+            Key.OemSemicolon => ";",
+            Key.OemQuotes => "'",
+            Key.OemPipe => "\\",
+            Key.OemComma => ",",
+            Key.OemPeriod => ".",
+            Key.Oem2 => "/",
 
             _ => keyCode.ToString(),
         };
     }
 
-    public static Keys ParseKeyCode(string keyCodeString)
+    public static Key ParseKeyCode(string keyCodeString)
     {
         return keyCodeString switch
         {
-            "Backspace" => Keys.Back,
-            "`" => Keys.Oemtilde,
-            "0" => Keys.D0,
-            "1" => Keys.D1,
-            "2" => Keys.D2,
-            "3" => Keys.D3,
-            "4" => Keys.D4,
-            "5" => Keys.D5,
-            "6" => Keys.D6,
-            "7" => Keys.D7,
-            "8" => Keys.D8,
-            "9" => Keys.D9,
-            "-" => Keys.OemMinus,
-            "=" => Keys.Oemplus,
-            "[" => Keys.OemOpenBrackets,
-            "]" => Keys.OemCloseBrackets,
-            ";" => Keys.OemSemicolon,
-            "'" => Keys.OemQuotes,
-            "\\" => Keys.OemPipe,
-            "," => Keys.Oemcomma,
-            "." => Keys.OemPeriod,
-            "/" => Keys.Oem2,
+            "Backspace" => Key.Back,
+            "`" => Key.OemTilde,
+            "0" => Key.D0,
+            "1" => Key.D1,
+            "2" => Key.D2,
+            "3" => Key.D3,
+            "4" => Key.D4,
+            "5" => Key.D5,
+            "6" => Key.D6,
+            "7" => Key.D7,
+            "8" => Key.D8,
+            "9" => Key.D9,
+            "-" => Key.OemMinus,
+            "=" => Key.OemPlus,
+            "[" => Key.OemOpenBrackets,
+            "]" => Key.OemCloseBrackets,
+            ";" => Key.OemSemicolon,
+            "'" => Key.OemQuotes,
+            "\\" => Key.OemPipe,
+            "," => Key.OemComma,
+            "." => Key.OemPeriod,
+            "/" => Key.Oem2,
 
-            _ => Enum.TryParse(typeof(Keys), keyCodeString, out var key) ? (Keys)key : Keys.None,
+            _ => Enum.TryParse<Key>(keyCodeString, true, out var key) ? key : Key.None,
         };
     }
 
@@ -190,4 +139,5 @@ public class Hotkey
 
         return hotkey;
     }
+
 }

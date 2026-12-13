@@ -1,8 +1,8 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using JeekTools;
 using Microsoft.Extensions.Logging;
-using Microsoft.VisualBasic.FileIO;
 using NPinyin;
 using ZLogger;
 
@@ -18,24 +18,17 @@ class Document
 
     public Document()
     {
-        Id = _idCounter++;
+        Id = Interlocked.Increment(ref _idCounter);
     }
 
+    private string? _initials;
     public string Name { get; init; } = "";
-
     public string FullPath { get; set; } = "";
     public string AssetsPath => Path.ChangeExtension(FullPath, ".assets");
 
     public Folder? Parent { get; set; }
     public virtual bool IsFile => true;
     public bool IsFolder => !IsFile;
-
-    public Folder ToFolder()
-    {
-        return (Folder)this;
-    }
-
-    private string? _pinyinName;
 
     public bool MatchFilter(List<string> filters)
     {
@@ -49,9 +42,9 @@ class Document
         )
             return true;
 
-        _pinyinName ??= Pinyin.GetInitials(Name);
+        var pinyinName = _initials ??= Pinyin.GetInitials(Name);
         return filters.All(filter =>
-            _pinyinName.Contains(filter, StringComparison.InvariantCultureIgnoreCase)
+            pinyinName.Contains(filter, StringComparison.InvariantCultureIgnoreCase)
         );
     }
 
@@ -64,10 +57,10 @@ class Document
             Process.Start(new ProcessStartInfo(FullPath) { UseShellExecute = true });
             return true;
         }
-        catch (System.ComponentModel.Win32Exception ex)
+        catch (Win32Exception ex)
         {
             Log.ZLogError(ex, $"Could not open {FullPath}");
-            MessageBox.Show(ex.Message, "Open note", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MainWindow.Instance?.SetStatus(ex.Message);
             return false;
         }
     }
@@ -92,31 +85,8 @@ class Document
     {
         try
         {
-            if (IsFile)
-            {
-                var deleteAssets = OwnsAssets();
-                FileSystem.DeleteFile(
-                    FullPath,
-                    UIOption.AllDialogs,
-                    RecycleOption.SendToRecycleBin, UICancelOption.ThrowException
-                );
-                if (deleteAssets && Directory.Exists(AssetsPath))
-                    FileSystem.DeleteDirectory(
-                        AssetsPath,
-                        UIOption.AllDialogs,
-                        RecycleOption.SendToRecycleBin, UICancelOption.ThrowException
-                    );
-            }
-            else
-            {
-                FileSystem.DeleteDirectory(
-                    FullPath,
-                    UIOption.AllDialogs,
-                    RecycleOption.SendToRecycleBin, UICancelOption.ThrowException
-                );
-            }
-
-            return true;
+            var paths = IsFile && OwnsAssets() ? new[] { FullPath, AssetsPath } : new[] { FullPath };
+            return ShellFile.Recycle(paths);
         }
         catch (OperationCanceledException)
         {
@@ -125,6 +95,7 @@ class Document
         catch (Exception e)
         {
             Log.ZLogError(e, $"Delete file failed: {FullPath}");
+            MainWindow.Instance?.SetStatus(e.Message);
             return false;
         }
     }
@@ -214,23 +185,20 @@ class Document
         }
     }
 
-    internal DataObject CreateFileDrop(bool cut)
+    internal ShellFile.FileDropData CreateFileDrop(bool cut)
     {
         var withAssets = IsFile && Directory.Exists(AssetsPath);
         string[] paths = withAssets ? [FullPath, AssetsPath] : [FullPath];
         // Explorer supports one effect for the entire drop. Keep shared source assets
         // when pasting there; our own paste can move just the note.
         var shellMove = cut && (!withAssets || !SharesAssets(FullPath));
-        var data = new DataObject(DataFormats.FileDrop, paths);
-        var effect = shellMove ? DragDropEffects.Move : DragDropEffects.Copy;
-        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes((int)effect)));
-        if (withAssets)
-            data.SetData(ShellFile.NotePairFormat, new MemoryStream([cut ? (byte)1 : (byte)0]));
-        return data;
+        var effect = shellMove ? ShellFile.DropEffectMove : ShellFile.DropEffectCopy;
+        byte[]? notePair = withAssets ? [cut ? (byte)1 : (byte)0] : null;
+        return new ShellFile.FileDropData(paths, effect, notePair);
     }
 
-    public void CopyToClipboard() => Clipboard.SetDataObject(CreateFileDrop(false), copy: true);
-    public void CutToClipboard() => Clipboard.SetDataObject(CreateFileDrop(true), copy: true);
+    public void CopyToClipboard() => ShellFile.SetClipboard(CreateFileDrop(false));
+    public void CutToClipboard() => ShellFile.SetClipboard(CreateFileDrop(true));
 
     public void PasteFromClipboard()
     {

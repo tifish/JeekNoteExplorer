@@ -16,14 +16,8 @@ trim_trailing_whitespace = true
 [*.{sln,rc,reg,inf,ini}]
 end_of_line = crlf
 
-[*.ps1]
-# PowerShell 5.1 脚本文件使用 UTF-8 BOM 编码，否则运行时容易乱码和出错。
-charset = utf-8-bom
-end_of_line = crlf
-
-[*.{bat,cmd}]
-# bat 文件必须使用 GBK 编码和 CRLF 换行符，否则会出错和乱码。
-charset = gbk
+[*.{ps1,cmd}]
+charset = utf-8
 end_of_line = crlf
 
 [*.tab]

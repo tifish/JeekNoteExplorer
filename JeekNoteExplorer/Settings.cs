@@ -1,4 +1,7 @@
 global using static JeekNoteExplorer.SettingsSingletonContainer;
+using System.Text.Json.Serialization;
+using Avalonia.Input;
+using Avalonia.Threading;
 using JeekTools;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -22,6 +25,8 @@ class MachineSettings
 /// </summary>
 class RoamingSettings
 {
+    public bool CheckAtStartup { get; set; } = true;
+    public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
 }
 
@@ -32,7 +37,7 @@ class RoamingSettings
 /// </summary>
 class AppSettings
 {
-    public static readonly string ExePath = Application.ExecutablePath;
+    public static readonly string ExePath = Environment.ProcessPath!;
     public static readonly string AppName = Path.GetFileNameWithoutExtension(ExePath);
     public static readonly string ExeDirectory = Path.GetDirectoryName(ExePath)!;
     public static readonly string NewFilesDirectory = Path.Combine(ExeDirectory, "NewFiles");
@@ -57,6 +62,8 @@ class AppSettings
 
     public string? CustomStoragePath { get; set; }
 
+    public bool CheckAtStartup { get; set; } = true;
+    public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
 
     private const string RunRegistryKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
@@ -107,20 +114,20 @@ class AppSettings
 
     public static void Load()
     {
-        if (!JsonSettingsFile.TryLoad(Storage.MachineSettingsPath, out MachineSettings machine))
-            JsonSettingsFile.TryLoad(LegacySettingsPath, out machine);
+        if (!JsonSettingsFile.TryLoad(Storage.MachineSettingsPath, SettingsJson.Default.MachineSettings, out MachineSettings machine))
+            JsonSettingsFile.TryLoad(LegacySettingsPath, SettingsJson.Default.MachineSettings, out machine);
         Normalize(machine);
 
         var roamingPath = Storage.ResolveSettingsPath(
             Storage.ResolveEffectiveLocation(machine.StorageLocation),
             machine.CustomStoragePath);
-        if (!JsonSettingsFile.TryLoad(roamingPath, out RoamingSettings roaming))
-            JsonSettingsFile.TryLoad(LegacySettingsPath, out roaming);
+        if (!JsonSettingsFile.TryLoad(roamingPath, SettingsJson.Default.RoamingSettings, out RoamingSettings roaming))
+            JsonSettingsFile.TryLoad(LegacySettingsPath, SettingsJson.Default.RoamingSettings, out roaming);
         Normalize(roaming);
 
         Settings = Merge(machine, roaming);
-        _baseMachine = JsonSettingsFile.Clone(machine);
-        _baseRoaming = JsonSettingsFile.Clone(roaming);
+        _baseMachine = JsonSettingsFile.Clone(machine, SettingsJson.Default.MachineSettings);
+        _baseRoaming = JsonSettingsFile.Clone(roaming, SettingsJson.Default.RoamingSettings);
         _lastRoamingPath = roamingPath;
 
         // First run after the storage upgrade: persist the adopted legacy values.
@@ -132,11 +139,12 @@ class AppSettings
     {
         var machine = ToMachine(Settings);
         var roaming = ToRoaming(Settings);
+
         if (JsonSettingsFile.TryMergeAndWrite(
                 Storage.MachineSettingsPath, _baseMachine, machine, Normalize,
-                forceAllLocal: false, out var mergedMachine))
+                forceAllLocal: false, SettingsJson.Default.MachineSettings, out var mergedMachine))
         {
-            _baseMachine = JsonSettingsFile.Clone(mergedMachine);
+            _baseMachine = JsonSettingsFile.Clone(mergedMachine, SettingsJson.Default.MachineSettings);
         }
         else
         {
@@ -145,13 +153,15 @@ class AppSettings
         }
 
         var roamingPath = Storage.ResolveSettingsPath(
-            Storage.ResolveEffectiveLocation(mergedMachine.StorageLocation), mergedMachine.CustomStoragePath);
+            Storage.ResolveEffectiveLocation(mergedMachine.StorageLocation),
+            mergedMachine.CustomStoragePath);
         var roamingPathChanged = !string.Equals(roamingPath, _lastRoamingPath, StringComparison.OrdinalIgnoreCase);
+
         if (JsonSettingsFile.TryMergeAndWrite(
                 roamingPath, _baseRoaming, roaming, Normalize,
-                forceAllLocal: roamingPathChanged && !File.Exists(roamingPath), out var mergedRoaming))
+                forceAllLocal: roamingPathChanged && !File.Exists(roamingPath), SettingsJson.Default.RoamingSettings, out var mergedRoaming))
         {
-            _baseRoaming = JsonSettingsFile.Clone(mergedRoaming);
+            _baseRoaming = JsonSettingsFile.Clone(mergedRoaming, SettingsJson.Default.RoamingSettings);
             _lastRoamingPath = roamingPath;
         }
         else
@@ -189,11 +199,13 @@ class AppSettings
         try
         {
             if (!Path.IsPathFullyQualified(newRoot)
-                || string.Equals(Path.GetFullPath(newRoot), Storage.LocalConfigDir, StringComparison.OrdinalIgnoreCase))
+                || string.Equals(Path.GetFullPath(newRoot), Path.GetFullPath(Storage.LocalConfigDir), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Choose an absolute folder separate from machine settings.");
             if (newLocation != StorageLocation.ProgramDirectory && string.Equals(
-                    Path.GetFullPath(newRoot), Storage.ProgramConfigDir, StringComparison.OrdinalIgnoreCase))
+                    Path.GetFullPath(newRoot), Path.GetFullPath(Storage.ProgramConfigDir), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("The Config folder beside the executable uses portable mode.");
+            if (IsPortable && newLocation != StorageLocation.ProgramDirectory && !moveFiles)
+                throw new IOException("Move Config to leave portable mode.");
             if (!string.Equals(
                     Path.GetFullPath(oldRoot), Path.GetFullPath(newRoot),
                     StringComparison.OrdinalIgnoreCase))
@@ -223,6 +235,8 @@ class AppSettings
             StorageLocation = machine.StorageLocation,
             CustomStoragePath = machine.CustomStoragePath,
             WakeUpKey = roaming.WakeUpKey,
+            UpdateHours = roaming.UpdateHours,
+            CheckAtStartup = roaming.CheckAtStartup,
         };
         // Raw write: applying the note folder (RootFolder refresh) is the caller's call.
         settings._noteFolder = machine.NoteFolder;
@@ -239,6 +253,8 @@ class AppSettings
     private static RoamingSettings ToRoaming(AppSettings settings) => new()
     {
         WakeUpKey = settings.WakeUpKey,
+        UpdateHours = settings.UpdateHours,
+        CheckAtStartup = settings.CheckAtStartup,
     };
 
     private static void Normalize(MachineSettings settings)
@@ -255,7 +271,7 @@ class AppSettings
 
     private static void Normalize(RoamingSettings settings)
     {
-        if (Hotkey.Parse(settings.WakeUpKey ?? "").KeyCode == Keys.None)
+        if (Hotkey.Parse(settings.WakeUpKey ?? "").KeyCode == Key.None)
             settings.WakeUpKey = "Alt+`";
     }
 
@@ -267,9 +283,11 @@ class AppSettings
         Settings.CustomStoragePath = machine.CustomStoragePath;
         Settings.NoteFolder = machine.NoteFolder;
         Settings.WakeUpKey = roaming.WakeUpKey;
+        Settings.UpdateHours = roaming.UpdateHours;
+        Settings.CheckAtStartup = roaming.CheckAtStartup;
 
         if (Settings.WakeUpKey != oldWakeUpKey)
-            MainForm.Instance?.RegisterWakeUpHotkey(Hotkey.Parse(Settings.WakeUpKey));
+            MainWindow.Instance?.RegisterWakeUpHotkey(Settings.WakeUpKey);
     }
 
     #endregion
@@ -277,19 +295,20 @@ class AppSettings
     #region Roaming config watcher
 
     private static FileSystemWatcher? _roamingWatcher;
-    private static readonly System.Windows.Forms.Timer ReloadTimer = new() { Interval = 10000 };
+    private static readonly DispatcherTimer ReloadTimer = new() { Interval = TimeSpan.FromSeconds(10) };
 
     static AppSettings() => ReloadTimer.Tick += (_, _) =>
     {
         ReloadTimer.Stop();
         var path = RoamingSettingsPath;
-        if (!JsonSettingsFile.TryLoad(path, out RoamingSettings roaming))
+        if (!JsonSettingsFile.TryLoad(path, SettingsJson.Default.RoamingSettings, out RoamingSettings roaming))
             return;
         Normalize(roaming);
-        if (roaming.WakeUpKey == _baseRoaming.WakeUpKey)
+        if (JsonSettingsFile.Serialize(roaming, SettingsJson.Default.RoamingSettings)
+            == JsonSettingsFile.Serialize(_baseRoaming, SettingsJson.Default.RoamingSettings))
             return;
         Log.ZLogInformation($"Reloading changed roaming settings from {path}");
-        _baseRoaming = JsonSettingsFile.Clone(roaming);
+        _baseRoaming = JsonSettingsFile.Clone(roaming, SettingsJson.Default.RoamingSettings);
         ApplyMerged(ToMachine(Settings), roaming);
     };
 
@@ -311,7 +330,6 @@ class AppSettings
             _roamingWatcher = new FileSystemWatcher(dir, Path.GetFileName(path))
             {
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
-                SynchronizingObject = MainForm.Instance,
             };
             _roamingWatcher.Created += OnRoamingFileChanged;
             _roamingWatcher.Changed += OnRoamingFileChanged;
@@ -326,10 +344,13 @@ class AppSettings
 
     private static void OnRoamingFileChanged(object sender, FileSystemEventArgs e)
     {
-        if (sender != _roamingWatcher)
-            return;
-        ReloadTimer.Stop();
-        ReloadTimer.Start();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sender != _roamingWatcher)
+                return;
+            ReloadTimer.Stop();
+            ReloadTimer.Start();
+        });
     }
 
     #endregion
@@ -339,3 +360,8 @@ static class SettingsSingletonContainer
 {
     public static AppSettings Settings { get; set; } = new();
 }
+
+[JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(MachineSettings))]
+[JsonSerializable(typeof(RoamingSettings))]
+partial class SettingsJson : JsonSerializerContext;

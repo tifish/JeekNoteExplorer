@@ -15,6 +15,13 @@
 - Commit and push a submodule before the parent commit that moves its pointer.
 - Do not copy runtime files from the source directory; keep and version-control them directly under the bin directory.
 
+## Build and release
+
+- Use .NET 10 and Visual Studio C++ x64 build tools with a Windows SDK. Run `Run.cmd Debug` for the JIT build in `Bin`.
+- Run `Publish.cmd` for both Native AOT executables and the install archive in `artifacts`. Keep tracked note templates in `Bin/NewFiles`.
+- Keep Avalonia bindings compiled, serialize settings through `SettingsJson`, and compile object graph registration only under `#if DEBUG`.
+- CI sets the assembly major to the main branch commit count. The fixed latest release publishes the ZIP before its SHA-256 manifest. Local builds use major zero.
+
 ## MCP
 
 Agents talk to a running instance over a Windows named pipe, never a TCP port. `bin\<App>Mcp.exe` is the stdio adapter they launch; it derives the pipe name from its own folder, so a worktree's copy only ever reaches that worktree's app, and it reconnects on its own when the app restarts.
@@ -24,3 +31,5 @@ Agents talk to a running instance over a Windows named pipe, never a TCP port. `
 - **Secrets are write-only.** No tool returns a password, a passphrase, or an encrypted blob — only `hasPassword`-style booleans. Build responses from an explicit field whitelist, never by serializing a model, so a field added later cannot leak.
 - **Anything that needs the user happens in the GUI.** Secrets the user must type are entered there, never as tool arguments; destructive actions are confirmed there. Activate the window and return a status the agent can poll (`awaiting_user`) rather than blocking a tool call indefinitely.
 - Tool work that touches UI state runs on the UI thread through the host's invoker.
+
+The product contract allows `get_status`, `show_window`, and `search_notes`. Search returns relative names only. For Debug use `MainForm` or `MainWindow`, `SettingsWindow` when open, `Settings`, and `RootFolder`. The screenshot tool captures the open settings dialog or the main window. Use a temporary notes directory for file operation tests and restart without saving test settings.
