@@ -518,7 +518,12 @@ sealed class SettingsWindow : Window
                     throw new IOException(error);
             }
 
+            var noteFolderChanged = !string.Equals(Settings.NoteFolder, notes, StringComparison.OrdinalIgnoreCase);
             Settings.NoteFolder = notes;
+            if (noteFolderChanged)
+                Settings.SelectedNotePath = "";
+            else
+                _owner.SyncSelectedNotePathToSettings();
             if (hotkeyChanged) Settings.WakeUpKey = hotkeyText;
             Settings.UpdateHours = Intervals[_period.SelectedIndex];
             Settings.CheckAtStartup = _updates.IsChecked == true;

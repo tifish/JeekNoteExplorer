@@ -150,6 +150,7 @@ sealed partial class MainWindow
             if (await Dialog.Ask(SettingsDialog ?? (Window)this,
                 $"Install {check.Manifest.DisplayVersion} and restart Jeek Note?", "Restart", "Later",
                 title: "Update Available", kind: DialogKind.Info) != true) return;
+            SyncSelectedNotePathToSettings();
             AppSettings.Save();
             _updates.LaunchApplyUpdate(exe, AppContext.BaseDirectory);
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

@@ -17,6 +17,7 @@ class MachineSettings
     public StorageLocation StorageLocation { get; set; } = StorageLocation.UserDirectory;
     public string? CustomStoragePath { get; set; }
     public string NoteFolder { get; set; } = "";
+    public string SelectedNotePath { get; set; } = "";
 }
 
 /// <summary>
@@ -62,6 +63,8 @@ class AppSettings
 
     public string? CustomStoragePath { get; set; }
 
+    public string SelectedNotePath { get; set; } = "";
+
     public bool CheckAtStartup { get; set; } = true;
     public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
@@ -101,6 +104,21 @@ class AppSettings
     private static RoamingSettings _baseRoaming = new();
     private static string _lastRoamingPath = "";
 
+    private static string MachineSettingsPath
+    {
+        get
+        {
+#if DEBUG
+            var overridePath = Environment.GetEnvironmentVariable("JEEKNOTE_DEBUG_MACHINE_SETTINGS");
+            if (!string.IsNullOrWhiteSpace(overridePath))
+                return Path.GetFullPath(overridePath);
+#endif
+            return Storage.MachineSettingsPath;
+        }
+    }
+
+    public static string SavedNoteFolder => _baseMachine.NoteFolder;
+
     public static bool IsPortable => Storage.IsPortable;
 
     public static StorageLocation EffectiveStorageLocation =>
@@ -112,9 +130,26 @@ class AppSettings
     public static string RoamingSettingsPath =>
         Storage.ResolveSettingsPath(EffectiveStorageLocation, Settings.CustomStoragePath);
 
+    public static string NormalizeRelativePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return "";
+        var normalized = path.Trim()
+            .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
+            .TrimEnd(Path.DirectorySeparatorChar);
+        if (normalized.Length == 0 || normalized == "." || Path.IsPathRooted(normalized))
+            return "";
+        var segments = normalized.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0 || segments.Any(s => s is "." or ".."))
+            return "";
+        return string.Join(Path.DirectorySeparatorChar, segments);
+    }
+
     public static void Load()
     {
-        if (!JsonSettingsFile.TryLoad(Storage.MachineSettingsPath, SettingsJson.Default.MachineSettings, out MachineSettings machine))
+        var machinePath = MachineSettingsPath;
+        var hasMachineOverride = !string.Equals(machinePath, Storage.MachineSettingsPath, StringComparison.OrdinalIgnoreCase);
+        if (!JsonSettingsFile.TryLoad(machinePath, SettingsJson.Default.MachineSettings, out MachineSettings machine) && !hasMachineOverride)
             JsonSettingsFile.TryLoad(LegacySettingsPath, SettingsJson.Default.MachineSettings, out machine);
         Normalize(machine);
 
@@ -131,24 +166,25 @@ class AppSettings
         _lastRoamingPath = roamingPath;
 
         // First run after the storage upgrade: persist the adopted legacy values.
-        if (!File.Exists(Storage.MachineSettingsPath) || !File.Exists(roamingPath))
+        if (!hasMachineOverride && (!File.Exists(machinePath) || !File.Exists(roamingPath)))
             Save();
     }
 
     public static bool Save()
     {
+        var machinePath = MachineSettingsPath;
         var machine = ToMachine(Settings);
         var roaming = ToRoaming(Settings);
 
         if (JsonSettingsFile.TryMergeAndWrite(
-                Storage.MachineSettingsPath, _baseMachine, machine, Normalize,
+                machinePath, _baseMachine, machine, Normalize,
                 forceAllLocal: false, SettingsJson.Default.MachineSettings, out var mergedMachine))
         {
             _baseMachine = JsonSettingsFile.Clone(mergedMachine, SettingsJson.Default.MachineSettings);
         }
         else
         {
-            Log.ZLogError($"Failed to save {Storage.MachineSettingsPath}");
+            Log.ZLogError($"Failed to save {machinePath}");
             return false;
         }
 
@@ -173,6 +209,31 @@ class AppSettings
         ApplyMerged(mergedMachine, mergedRoaming);
         if (roamingPathChanged)
             StartRoamingWatcher();
+        return true;
+    }
+
+    public static bool SaveSelectedNotePath(string? relativePath)
+    {
+        var normalized = NormalizeRelativePath(relativePath);
+        Settings.SelectedNotePath = normalized;
+
+        var machinePath = MachineSettingsPath;
+        if (string.Equals(_baseMachine.SelectedNotePath, normalized, StringComparison.Ordinal)
+            && File.Exists(machinePath))
+            return true;
+
+        var local = JsonSettingsFile.Clone(_baseMachine, SettingsJson.Default.MachineSettings);
+        local.SelectedNotePath = normalized;
+        if (!JsonSettingsFile.TryMergeAndWrite(
+                machinePath, _baseMachine, local, Normalize,
+                forceAllLocal: false, SettingsJson.Default.MachineSettings, out var mergedMachine))
+        {
+            Log.ZLogError($"Failed to save selected note path to {machinePath}");
+            return false;
+        }
+
+        _baseMachine = JsonSettingsFile.Clone(mergedMachine, SettingsJson.Default.MachineSettings);
+        Settings.SelectedNotePath = mergedMachine.SelectedNotePath;
         return true;
     }
 
@@ -234,6 +295,7 @@ class AppSettings
         {
             StorageLocation = machine.StorageLocation,
             CustomStoragePath = machine.CustomStoragePath,
+            SelectedNotePath = machine.SelectedNotePath,
             WakeUpKey = roaming.WakeUpKey,
             UpdateHours = roaming.UpdateHours,
             CheckAtStartup = roaming.CheckAtStartup,
@@ -248,6 +310,7 @@ class AppSettings
         StorageLocation = settings.StorageLocation,
         CustomStoragePath = settings.CustomStoragePath,
         NoteFolder = settings.NoteFolder,
+        SelectedNotePath = settings.SelectedNotePath,
     };
 
     private static RoamingSettings ToRoaming(AppSettings settings) => new()
@@ -267,6 +330,7 @@ class AppSettings
         if (settings.StorageLocation == StorageLocation.ProgramDirectory && !Storage.ProgramConfigRootExists())
             settings.StorageLocation = StorageLocation.UserDirectory;
         settings.NoteFolder = settings.NoteFolder?.Trim() ?? "";
+        settings.SelectedNotePath = NormalizeRelativePath(settings.SelectedNotePath);
     }
 
     private static void Normalize(RoamingSettings settings)
@@ -282,6 +346,7 @@ class AppSettings
         Settings.StorageLocation = machine.StorageLocation;
         Settings.CustomStoragePath = machine.CustomStoragePath;
         Settings.NoteFolder = machine.NoteFolder;
+        Settings.SelectedNotePath = machine.SelectedNotePath;
         Settings.WakeUpKey = roaming.WakeUpKey;
         Settings.UpdateHours = roaming.UpdateHours;
         Settings.CheckAtStartup = roaming.CheckAtStartup;

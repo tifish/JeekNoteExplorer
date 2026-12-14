@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Input.TextInput;
 using Avalonia.Media.Imaging;
@@ -133,6 +134,23 @@ internal static partial class McpServers
                 if (level < depth)
                     foreach (var child in visual.GetVisualChildren()) Visit(child, level + 1);
             }
+        }));
+        host.AddTool("get_tree_state", async _ => await OnUi(() =>
+            McpHost.ToolText(window.DebugGetTreeState().ToJsonString())));
+        host.AddTool("select_note", async args => await OnUi(() =>
+        {
+            var path = args["path"]?.GetValue<string>() ?? "";
+            var expandAncestors = args["expand_ancestors"]?.GetValue<bool>() ?? true;
+            return McpHost.ToolText(window.DebugSelectNote(path, expandAncestors).ToJsonString());
+        }));
+        host.AddTool("exit_app", async _ => await OnUi(() =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+                    desktop.Shutdown();
+            }, DispatcherPriority.Background);
+            return McpHost.ToolText("exiting");
         }));
         host.AddTool("probe_file_drop", async _ => McpHost.ToolText(await OnUi(ProbeFileDrop)));
         host.AddTool("get_input_state", async _ => McpHost.ToolText((await OnUi(() => BuildInputState(window))).ToJsonString()));

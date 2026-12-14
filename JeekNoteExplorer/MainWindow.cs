@@ -1,3 +1,6 @@
+#if DEBUG
+using System.Text.Json.Nodes;
+#endif
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -117,15 +120,17 @@ sealed partial class MainWindow : Window
     private readonly MenuItem _ctxCut;
     private readonly MenuItem _ctxPaste;
 
-    private readonly HashSet<string> _collapsed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expanded = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
     private readonly FilterTextInputMethodClient _filterImClient;
     private List<Row> _rows = [];
     private List<string> _currentFilters = [];
     private string _lastFilterKey = "";
+    private string _loadedNoteFolder = "";
     private string? _cutPath;
     private bool _transientStatus;
     private bool _handlingTextInput;
+    private bool _suppressFilterClearRestore;
 
     private sealed record Row(Document Doc, int Depth, bool Expanded, bool Match, bool Editing = false, bool HasAssets = false, bool IsCut = false);
     private Row? Selected => _tree.SelectedItem as Row;
@@ -164,6 +169,104 @@ sealed partial class MainWindow : Window
             };
         }
         return ActualThemeVariant.ToString();
+    }
+
+    internal JsonObject DebugGetTreeState()
+    {
+        var rootPath = RootFolder.Root.FullPath;
+        string ToRelative(string fullPath) =>
+            string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(fullPath)
+                ? fullPath
+                : AppSettings.NormalizeRelativePath(Path.GetRelativePath(rootPath, fullPath));
+
+        var expanded = new JsonArray();
+        foreach (var path in _expanded.Select(ToRelative).Where(p => p.Length > 0).Order(StringComparer.OrdinalIgnoreCase))
+            expanded.Add(path);
+
+        var rows = new JsonArray();
+        for (var i = 0; i < _rows.Count; i++)
+        {
+            var row = _rows[i];
+            rows.Add(new JsonObject
+            {
+                ["relativePath"] = ToRelative(row.Doc.FullPath),
+                ["name"] = row.Doc.Name,
+                ["isFolder"] = row.Doc.IsFolder,
+                ["depth"] = row.Depth,
+                ["expanded"] = row.Expanded,
+                ["match"] = row.Match,
+                ["selected"] = i == _tree.SelectedIndex,
+            });
+        }
+
+        var scrollViewer = _tree.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        bool? selectedInViewport = null;
+        if (_tree.SelectedIndex >= 0 && scrollViewer != null)
+        {
+            if (_tree.ContainerFromIndex(_tree.SelectedIndex) is Control container
+                && container.IsVisible && container.Bounds.Height > 0
+                && container.TranslatePoint(new Point(0, 0), scrollViewer) is { } pos)
+            {
+                selectedInViewport = pos.Y >= -1 && pos.Y + container.Bounds.Height <= scrollViewer.Bounds.Height + 1;
+            }
+            else
+            {
+                selectedInViewport = false;
+            }
+        }
+
+        var selectedRelative = GetCurrentSelectedRelativePath();
+        return new JsonObject
+        {
+            ["noteFolder"] = rootPath,
+            ["filterText"] = _filter.Text ?? "",
+            ["savedSelectedNotePath"] = Settings.SelectedNotePath,
+            ["selectedIndex"] = _tree.SelectedIndex,
+            ["selectedPath"] = selectedRelative.Length > 0 ? selectedRelative : null,
+            ["selectedFullPath"] = Selected?.Doc.FullPath,
+            ["expandedFolders"] = expanded,
+            ["scrollOffsetY"] = scrollViewer?.Offset.Y ?? 0.0,
+            ["viewportHeight"] = scrollViewer?.Viewport.Height ?? 0.0,
+            ["extentHeight"] = scrollViewer?.Extent.Height ?? 0.0,
+            ["selectedInViewport"] = selectedInViewport,
+            ["rows"] = rows,
+        };
+    }
+
+    internal JsonObject DebugSelectNote(string? relativePath, bool expandAncestors)
+    {
+        var normalized = AppSettings.NormalizeRelativePath(relativePath);
+        if (normalized.Length == 0)
+        {
+            _pendingSelection = null;
+            _tree.SelectedIndex = -1;
+            UpdateToolbarState();
+            UpdateStatus();
+            return new JsonObject
+            {
+                ["selectedIndex"] = _tree.SelectedIndex,
+                ["selectedPath"] = null,
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(RootFolder.Root.FullPath))
+            throw new InvalidOperationException("No notes folder configured.");
+
+        var fullPath = Path.Combine(RootFolder.Root.FullPath, normalized);
+        var doc = RootFolder.FindPath(fullPath)
+            ?? throw new FileNotFoundException($"Note or folder not found: {normalized}");
+        if (doc == RootFolder.Root)
+            throw new ArgumentException("Cannot select the root folder.");
+
+        if (expandAncestors)
+            ExpandAncestors(doc);
+        RefreshTree(doc.FullPath);
+        var actual = GetCurrentSelectedRelativePath();
+        return new JsonObject
+        {
+            ["selectedIndex"] = _tree.SelectedIndex,
+            ["selectedPath"] = actual.Length > 0 ? actual : null,
+        };
     }
 #endif
 
@@ -364,9 +467,33 @@ sealed partial class MainWindow : Window
             _filterImClient.OnFilterTextChanged(_handlingTextInput);
             var hasText = !string.IsNullOrEmpty(_filter.Text);
             _clearFilterButton.IsVisible = hasText;
-            if (string.IsNullOrWhiteSpace(_filter.Text)) _beforeFilter = null;
-            else _beforeFilter ??= Selected?.Doc.FullPath;
-            RefreshTree();
+            if (_suppressFilterClearRestore)
+            {
+                _beforeFilter = null;
+                return;
+            }
+            var nowFiltering = !string.IsNullOrWhiteSpace(_filter.Text);
+            var wasFiltering = _currentFilters.Count > 0;
+            string? restoreAfterClear = null;
+            if (!nowFiltering)
+            {
+                if (wasFiltering)
+                {
+                    restoreAfterClear = Selected?.Doc.FullPath ?? _beforeFilter;
+                    if (restoreAfterClear != null
+                        && RootFolder.FindPath(restoreAfterClear) is { } target
+                        && target != RootFolder.Root)
+                    {
+                        ExpandAncestors(target);
+                    }
+                }
+                _beforeFilter = null;
+            }
+            else
+            {
+                _beforeFilter ??= Selected?.Doc.FullPath;
+            }
+            RefreshTree(restoreAfterClear);
         };
         _all.IsCheckedChanged += (_, _) =>
         {
@@ -393,9 +520,10 @@ sealed partial class MainWindow : Window
             e.Handled = true;
         }, RoutingStrategies.Tunnel);
 
-        RootFolder.Changed += (_, _) => RefreshTree();
         RootFolder.Root.FullPath = Settings.NoteFolder;
         RootFolder.Refresh();
+        RestoreSavedSelection();
+        RootFolder.Changed += (_, _) => OnRootFolderChanged();
         AppSettings.StartRoamingWatcher();
         Win32Properties.AddWndProcHookCallback(this, WndProc);
         Opened += OnFirstOpen;
@@ -407,6 +535,7 @@ sealed partial class MainWindow : Window
         };
         Closing += (_, e) =>
         {
+            SaveSelection();
             if (e.CloseReason != WindowCloseReason.WindowClosing) return;
             e.Cancel = true;
             _filterImClient.ResetComposition();
@@ -418,6 +547,7 @@ sealed partial class MainWindow : Window
     {
         Opened -= OnFirstOpen;
         RegisterWakeUpHotkey(Settings.WakeUpKey);
+        ScrollSelectedIntoView();
         FocusTree();
         StartUpdates();
     }
@@ -696,6 +826,92 @@ sealed partial class MainWindow : Window
         return tb;
     }
 
+    private void ExpandAncestors(Document doc)
+    {
+        for (var f = doc.Parent; f != null && f != RootFolder.Root; f = f.Parent)
+            _expanded.Add(f.FullPath);
+    }
+
+    private void ExpandFolderAndAncestors(Folder folder)
+    {
+        for (var f = folder; f != null && f != RootFolder.Root; f = f.Parent)
+            _expanded.Add(f.FullPath);
+    }
+
+    private void ClearFilterWithoutRestore()
+    {
+        _filterImClient.ResetComposition();
+        if (string.IsNullOrEmpty(_filter.Text)) return;
+        _suppressFilterClearRestore = true;
+        try { _filter.Text = ""; }
+        finally { _suppressFilterClearRestore = false; }
+    }
+
+    private void OnRootFolderChanged()
+    {
+        if (!string.Equals(_loadedNoteFolder, RootFolder.Root.FullPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _loadedNoteFolder = RootFolder.Root.FullPath;
+            _expanded.Clear();
+            _beforeFilter = null;
+        }
+        else if (_expanded.Count > 0)
+        {
+            _expanded.RemoveWhere(p => RootFolder.FindPath(p) is not Folder);
+        }
+        RefreshTree();
+    }
+
+    private void RestoreSavedSelection()
+    {
+        _expanded.Clear();
+        _loadedNoteFolder = RootFolder.Root.FullPath;
+        string? selectPath = null;
+        var savedRelative = AppSettings.NormalizeRelativePath(Settings.SelectedNotePath);
+        if (savedRelative.Length > 0 && !string.IsNullOrWhiteSpace(RootFolder.Root.FullPath))
+        {
+            var candidate = Path.Combine(RootFolder.Root.FullPath, savedRelative);
+            if (RootFolder.FindPath(candidate) is { } target && target != RootFolder.Root)
+            {
+                ExpandAncestors(target);
+                selectPath = target.FullPath;
+            }
+        }
+        RefreshTree(selectPath);
+    }
+
+    internal string GetCurrentSelectedRelativePath()
+    {
+        var doc = Selected?.Doc;
+        var rootPath = RootFolder.Root.FullPath;
+        if (doc == null || doc == RootFolder.Root || string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(doc.FullPath))
+            return "";
+        return AppSettings.NormalizeRelativePath(Path.GetRelativePath(rootPath, doc.FullPath));
+    }
+
+    internal void SyncSelectedNotePathToSettings()
+    {
+        Settings.SelectedNotePath = GetCurrentSelectedRelativePath();
+    }
+
+    public void SaveSelection()
+    {
+        if (!string.Equals(RootFolder.Root.FullPath, AppSettings.SavedNoteFolder, StringComparison.OrdinalIgnoreCase))
+            return;
+        AppSettings.SaveSelectedNotePath(GetCurrentSelectedRelativePath());
+    }
+
+    private void ScrollSelectedIntoView()
+    {
+        if (_tree.SelectedIndex < 0 || _tree.SelectedIndex >= _rows.Count) return;
+        _tree.ScrollIntoView(_tree.SelectedIndex);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_tree.SelectedIndex >= 0 && _tree.SelectedIndex < _rows.Count)
+                _tree.ScrollIntoView(_tree.SelectedIndex);
+        }, DispatcherPriority.Loaded);
+    }
+
     private void Toggle(Row row)
     {
         if (_editor != null) return;
@@ -707,11 +923,11 @@ sealed partial class MainWindow : Window
         }
         if (!string.IsNullOrWhiteSpace(_filter.Text) || IsFilterComposing())
         {
-            ClearFilter();
-            for (var f = row.Doc.Parent; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
+            ClearFilterWithoutRestore();
+            ExpandAncestors(row.Doc);
         }
-        if (row.Expanded) _collapsed.Add(row.Doc.FullPath);
-        else _collapsed.Remove(row.Doc.FullPath);
+        if (row.Expanded) _expanded.Remove(row.Doc.FullPath);
+        else _expanded.Add(row.Doc.FullPath);
         RefreshTree(row.Doc.FullPath);
         FocusTree();
     }
@@ -768,7 +984,7 @@ sealed partial class MainWindow : Window
             {
                 bool match = doc.MatchFilter(filters);
                 bool expanded = recursive && doc.IsFolder && doc is Folder { IsDirectoryLink: false }
-                    && (filtering || !_collapsed.Contains(doc.FullPath));
+                    && (filtering || _expanded.Contains(doc.FullPath));
                 if (!match && !expanded) continue;
                 var start = rows.Count;
                 rows.Add(new(doc, depth, expanded, match, HasAssets: doc.HasAssets, IsCut: IsCut(doc)));
@@ -1093,8 +1309,17 @@ sealed partial class MainWindow : Window
                     }
                     break;
                 case Key.Escape:
-                    if (string.IsNullOrEmpty(_filter.Text) && !IsFilterComposing()) Hide();
-                    else { ClearFilter(); FocusTree(); }
+                    if (string.IsNullOrEmpty(_filter.Text) && !IsFilterComposing())
+                    {
+                        SaveSelection();
+                        _filterImClient.ResetComposition();
+                        Hide();
+                    }
+                    else
+                    {
+                        ClearFilter();
+                        FocusTree();
+                    }
                     break;
                 case Key.Home:
                     var first = _rows.FindIndex(r => r.Match);
@@ -1133,8 +1358,8 @@ sealed partial class MainWindow : Window
                         SetStatus($"Opened linked folder: {folder.Name}", StatusLevel.Info, autoClear: true);
                         break;
                     }
-                    for (var f = folder; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
-                    ClearFilter();
+                    ExpandFolderAndAncestors(folder);
+                    ClearFilterWithoutRestore();
                     RefreshTree(folder.SubFolders.FirstOrDefault()?.FullPath ?? folder.Files.FirstOrDefault()?.FullPath ?? folder.FullPath);
                     FocusTree();
                     break;
@@ -1207,8 +1432,8 @@ sealed partial class MainWindow : Window
         if (!_creating && doc == null) return;
         var parent = _creating ? doc as Folder ?? doc?.Parent ?? RootFolder.Root : doc!.Parent!;
         if (!Directory.Exists(parent.FullPath)) { OpenSettings(); return; }
-        ClearFilter();
-        for (var f = parent; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
+        ClearFilterWithoutRestore();
+        ExpandFolderAndAncestors(parent);
         RefreshTree(doc?.FullPath);
         _editing = _creating ? (key == Key.N ? new Document { Parent = parent } : new Folder { Parent = parent }) : doc!;
         var index = _creating ? _rows.FindIndex(r => r.Doc == parent) + 1 : _tree.SelectedIndex;

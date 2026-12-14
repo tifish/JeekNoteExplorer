@@ -28,6 +28,14 @@ public static class DebugMcpContract
             new() { ["path"] = Prop("string", "Object path to inspect.") }, ["path"]),
         Tool("control_tree", "Dump the Avalonia control tree below a control.",
             new() { ["path"] = Prop("string", "Starting Control path (default MainForm)."), ["max_depth"] = Prop("integer", "Maximum depth (default 12).") }),
+        Tool("get_tree_state", "Read the current note tree state: selected item, expanded folders, scroll viewport, and visible rows.", new()),
+        Tool("select_note", "Select a note or folder by path relative to NoteFolder (or empty string to clear selection).",
+            new()
+            {
+                ["path"] = Prop("string", "Relative path under NoteFolder, or empty string to clear selection."),
+                ["expand_ancestors"] = Prop("boolean", "Expand ancestor folders so the item is visible (default true)."),
+            }, ["path"]),
+        Tool("exit_app", "Request graceful application shutdown to test close/exit persistence.", new()),
         Tool("probe_file_drop", "Test file, folder and note/asset copy and cut, including conflicts and shared assets, with temporary files.", new()),
         Tool("get_input_state", "Inspect focus, search filter, IME composition/preedit state, and Win32 IMM32 context on the main window.", new()),
         Tool("dispatch_input", "Drive focus, Win32 IME open state, IME composition/commit, text input, or key events on the main window for testing.",

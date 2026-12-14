@@ -52,6 +52,7 @@ sealed class Program : Application
             var servers = McpServers.Start(window);
             desktop.Exit += (_, _) =>
             {
+                window.SaveSelection();
                 RootFolder.Stop();
                 AppSettings.StopRoamingWatcher();
                 foreach (var host in servers) host.Stop();
