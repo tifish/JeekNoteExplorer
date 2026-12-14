@@ -2,8 +2,10 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -117,11 +119,13 @@ sealed partial class MainWindow : Window
 
     private readonly HashSet<string> _collapsed = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
+    private readonly FilterTextInputMethodClient _filterImClient;
     private List<Row> _rows = [];
     private List<string> _currentFilters = [];
     private string _lastFilterKey = "";
     private string? _cutPath;
     private bool _transientStatus;
+    private bool _handlingTextInput;
 
     private sealed record Row(Document Doc, int Depth, bool Expanded, bool Match, bool Editing = false, bool HasAssets = false, bool IsCut = false);
     private Row? Selected => _tree.SelectedItem as Row;
@@ -178,6 +182,7 @@ sealed partial class MainWindow : Window
         Icon = new WindowIcon(icon);
 
         // Layer 1: Top search bar + scope capsule
+        _filterImClient = new FilterTextInputMethodClient(_filter);
         _filter.Classes.Add("search-box");
         var searchIcon = Icons.Create(Icons.Search, 14, AppTheme.TextMutedBrush);
         searchIcon.Margin = new Thickness(10, 0, 2, 0);
@@ -191,7 +196,7 @@ sealed partial class MainWindow : Window
         AutomationProperties.SetName(_clearFilterButton, "Clear filter");
         _clearFilterButton.Click += (_, _) =>
         {
-            _filter.Text = "";
+            ClearFilter();
             FocusTree();
         };
 
@@ -349,8 +354,14 @@ sealed partial class MainWindow : Window
         {
             if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(true) != null) Command(Key.Enter);
         };
+        _filter.GotFocus += (_, _) =>
+        {
+            if (_filterImClient.IsComposing || _filterImClient.HasSavedPlaceholder)
+                _filterImClient.ResetComposition(notifyIme: false);
+        };
         _filter.TextChanged += (_, _) =>
         {
+            _filterImClient.OnFilterTextChanged(_handlingTextInput);
             var hasText = !string.IsNullOrEmpty(_filter.Text);
             _clearFilterButton.IsVisible = hasText;
             if (string.IsNullOrWhiteSpace(_filter.Text)) _beforeFilter = null;
@@ -364,12 +375,21 @@ sealed partial class MainWindow : Window
             FocusTree();
         };
         AddHandler(KeyDownEvent, OnShortcut, RoutingStrategies.Tunnel);
+        AddHandler(TextInputMethodClientRequestedEvent, OnTextInputMethodClientRequested, RoutingStrategies.Bubble);
         AddHandler(TextInputEvent, (_, e) =>
         {
             if (_editor != null || _filter.IsKeyboardFocusWithin
                 || string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0])) return;
-            _filter.Text += e.Text;
-            _filter.CaretIndex = _filter.Text.Length;
+            _handlingTextInput = true;
+            try
+            {
+                _filter.Text += e.Text;
+                _filter.CaretIndex = _filter.Text?.Length ?? 0;
+            }
+            finally
+            {
+                _handlingTextInput = false;
+            }
             e.Handled = true;
         }, RoutingStrategies.Tunnel);
 
@@ -389,6 +409,7 @@ sealed partial class MainWindow : Window
         {
             if (e.CloseReason != WindowCloseReason.WindowClosing) return;
             e.Cancel = true;
+            _filterImClient.ResetComposition();
             Hide();
         };
     }
@@ -684,9 +705,9 @@ sealed partial class MainWindow : Window
             SetStatus($"Opened linked folder: {link.Name}", StatusLevel.Info, autoClear: true);
             return;
         }
-        if (!string.IsNullOrWhiteSpace(_filter.Text))
+        if (!string.IsNullOrWhiteSpace(_filter.Text) || IsFilterComposing())
         {
-            _filter.Text = "";
+            ClearFilter();
             for (var f = row.Doc.Parent; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
         }
         if (row.Expanded) _collapsed.Add(row.Doc.FullPath);
@@ -697,6 +718,13 @@ sealed partial class MainWindow : Window
 
     private bool IsCut(Document doc) =>
         _cutPath != null && string.Equals(doc.FullPath, _cutPath, StringComparison.OrdinalIgnoreCase);
+
+    private void ClearFilter()
+    {
+        _filterImClient.ResetComposition();
+        if (!string.IsNullOrEmpty(_filter.Text))
+            _filter.Text = "";
+    }
 
     private void FocusTree()
     {
@@ -758,8 +786,13 @@ sealed partial class MainWindow : Window
         _lastFilterKey = filterKey;
 
         var treeHadFocus = _tree.IsKeyboardFocusWithin;
+        var emptyStateHadFocus = _emptyStatePanel.IsKeyboardFocusWithin;
         if (!sameResults)
         {
+            // Keep focus anchored on the tree host while replacing item containers so the IME
+            // client is never torn down and recreated mid-session.
+            if ((treeHadFocus && !_tree.IsFocused) || emptyStateHadFocus)
+                _tree.Focus();
             _rows = rows;
             _tree.ItemsSource = rows;
         }
@@ -770,6 +803,9 @@ sealed partial class MainWindow : Window
 
         UpdateFilterBadge(filtering, rows.Count(r => r.Match));
         UpdateEmptyState(filtering);
+        if (SettingsDialog == null && _editor == null && !_filter.IsKeyboardFocusWithin
+            && (emptyStateHadFocus || (IsVisible && FocusManager?.GetFocusedElement() == null)))
+            FocusTree();
         UpdateToolbarState();
         UpdateStatus();
     }
@@ -795,10 +831,14 @@ sealed partial class MainWindow : Window
     {
         if (_rows.Count > 0 || IsEditingNode)
         {
+            if (_emptyStatePanel.IsKeyboardFocusWithin && _editor == null && !_filter.IsKeyboardFocusWithin)
+                FocusTree();
             _emptyStatePanel.IsVisible = false;
             return;
         }
 
+        if (_emptyStatePanel.IsKeyboardFocusWithin)
+            _tree.Focus();
         _emptyStatePanel.Children.Clear();
         StreamGeometry iconGeom;
         string title;
@@ -818,7 +858,7 @@ sealed partial class MainWindow : Window
                 ? "No notes folder configured"
                 : "Notes folder not found";
             subtitle = "Choose a local folder in Settings to start browsing and searching your notes.";
-            var btn = new Button { Content = "Open Settings" };
+            var btn = new Button { Content = "Open Settings", Focusable = false };
             btn.Classes.Add("primary");
             btn.Click += (_, _) => OpenSettings();
             actions.Children.Add(btn);
@@ -831,13 +871,13 @@ sealed partial class MainWindow : Window
             subtitle = _all.IsChecked == true
                 ? $"No notes matched \"{query}\"."
                 : $"No notes matched \"{query}\" in the current folder.";
-            var clearBtn = new Button { Content = "Clear filter" };
+            var clearBtn = new Button { Content = "Clear filter", Focusable = false };
             clearBtn.Classes.Add("secondary");
-            clearBtn.Click += (_, _) => { _filter.Text = ""; FocusTree(); };
+            clearBtn.Click += (_, _) => { ClearFilter(); FocusTree(); };
             actions.Children.Add(clearBtn);
             if (_all.IsChecked != true)
             {
-                var allBtn = new Button { Content = "Search all" };
+                var allBtn = new Button { Content = "Search all", Focusable = false };
                 allBtn.Classes.Add("primary");
                 allBtn.Click += (_, _) => _all.IsChecked = true;
                 actions.Children.Add(allBtn);
@@ -848,10 +888,10 @@ sealed partial class MainWindow : Window
             iconGeom = Icons.NewFile;
             title = "This folder is empty";
             subtitle = "Create a new note or subfolder to organize your ideas.";
-            var newBtn = new Button { Content = "New note" };
+            var newBtn = new Button { Content = "New note", Focusable = false };
             newBtn.Classes.Add("primary");
             newBtn.Click += (_, _) => Command(Key.N);
-            var folderBtn = new Button { Content = "New folder" };
+            var folderBtn = new Button { Content = "New folder", Focusable = false };
             folderBtn.Classes.Add("secondary");
             folderBtn.Click += (_, _) => Command(Key.F7);
             actions.Children.Add(newBtn);
@@ -979,10 +1019,28 @@ sealed partial class MainWindow : Window
         _tree.ScrollIntoView(index);
     }
 
+    private void OnTextInputMethodClientRequested(object? sender, TextInputMethodClientRequestedEventArgs e)
+    {
+        if (e.Client != null || _editor != null || _filter.IsKeyboardFocusWithin)
+            return;
+
+        _filterImClient.SetFocusHost(e.Source as Visual ?? this);
+        e.Client = _filterImClient;
+        e.Handled = true;
+    }
+
+    private bool IsFilterComposing() =>
+        _filterImClient.IsComposing || !string.IsNullOrEmpty(_filterImClient.PresenterPreeditText);
+
+    private static bool IsTextBoxComposing(TextBox box) =>
+        !string.IsNullOrEmpty(box.FindDescendantOfType<TextPresenter>()?.PreeditText);
+
     private void OnShortcut(object? sender, KeyEventArgs e)
     {
         if (_editor != null)
         {
+            if (IsTextBoxComposing(_editor))
+                return;
             if (e.Key is Key.Enter or Key.Escape)
             {
                 e.Handled = true;
@@ -990,6 +1048,8 @@ sealed partial class MainWindow : Window
             }
             return;
         }
+        if (IsFilterComposing())
+            return;
         var key = e.Key;
         bool tree = !_filter.IsKeyboardFocusWithin;
         var shortcut = e.KeyModifiers switch
@@ -1025,11 +1085,16 @@ sealed partial class MainWindow : Window
                     SetStatus("Refreshed note tree", StatusLevel.Info, autoClear: true);
                     break;
                 case Key.Back:
-                    if (_filter.Text is { Length: > 0 } text) _filter.Text = text[..^1];
+                    if (_filter.Text is { Length: > 0 } text)
+                    {
+                        _filterImClient.ResetComposition();
+                        _filter.Text = text[..^1];
+                        _filter.CaretIndex = _filter.Text.Length;
+                    }
                     break;
                 case Key.Escape:
-                    if (string.IsNullOrEmpty(_filter.Text)) Hide();
-                    else { _filter.Text = ""; FocusTree(); }
+                    if (string.IsNullOrEmpty(_filter.Text) && !IsFilterComposing()) Hide();
+                    else { ClearFilter(); FocusTree(); }
                     break;
                 case Key.Home:
                     var first = _rows.FindIndex(r => r.Match);
@@ -1069,7 +1134,7 @@ sealed partial class MainWindow : Window
                         break;
                     }
                     for (var f = folder; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
-                    _filter.Text = "";
+                    ClearFilter();
                     RefreshTree(folder.SubFolders.FirstOrDefault()?.FullPath ?? folder.Files.FirstOrDefault()?.FullPath ?? folder.FullPath);
                     FocusTree();
                     break;
@@ -1142,7 +1207,7 @@ sealed partial class MainWindow : Window
         if (!_creating && doc == null) return;
         var parent = _creating ? doc as Folder ?? doc?.Parent ?? RootFolder.Root : doc!.Parent!;
         if (!Directory.Exists(parent.FullPath)) { OpenSettings(); return; }
-        _filter.Text = "";
+        ClearFilter();
         for (var f = parent; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
         RefreshTree(doc?.FullPath);
         _editing = _creating ? (key == Key.N ? new Document { Parent = parent } : new Folder { Parent = parent }) : doc!;
@@ -1237,6 +1302,13 @@ sealed partial class MainWindow : Window
         _editing = null;
         RefreshTree();
         FocusTree();
+        if (FocusManager?.GetFocusedElement() is Interactive focused)
+        {
+            focused.RaiseEvent(new TextInputMethodClientRequeryRequestedEventArgs
+            {
+                RoutedEvent = InputMethod.TextInputMethodClientRequeryRequestedEvent,
+            });
+        }
     }
 
     public async void OpenSettings()
@@ -1266,5 +1338,250 @@ sealed partial class MainWindow : Window
         var size = PixelSize.FromSize(Bounds.Size, RenderScaling);
         Position = new(Math.Clamp(Position.X, area.X, Math.Max(area.X, area.Right - size.Width)),
             Math.Clamp(Position.Y, area.Y, Math.Max(area.Y, area.Bottom - size.Height)));
+    }
+
+#if DEBUG
+    internal TextBox DebugFilterBox => _filter;
+    internal ListBox DebugTree => _tree;
+    internal StackPanel DebugEmptyStatePanel => _emptyStatePanel;
+    internal TextBox? DebugInlineEditor => _editor;
+    internal int DebugMatchCount => _rows.Count(r => r.Match);
+    internal string? DebugSelectedPath => Selected?.Doc.FullPath;
+    internal string? DebugSelectedName => Selected?.Doc.Name;
+    internal string DebugFilterPreeditText => _filterImClient.PresenterPreeditText ?? "";
+    internal bool DebugIsFilterComposing => IsFilterComposing();
+    internal void DebugFocusTree() => FocusTree();
+#endif
+
+    private sealed class FilterTextInputMethodClient : TextInputMethodClient
+    {
+        private readonly TextBox _filter;
+        private TextPresenter? _presenter;
+        private Visual? _focusHost;
+        private string? _preeditText;
+        private string? _savedPlaceholder;
+        private bool _updatingPreedit;
+
+        public FilterTextInputMethodClient(TextBox filter)
+        {
+            _filter = filter;
+            _filter.TemplateApplied += (_, _) => AttachPresenter();
+        }
+
+        public bool IsComposing => !string.IsNullOrEmpty(_preeditText);
+        public bool HasSavedPlaceholder => _savedPlaceholder != null;
+        public string? PresenterPreeditText => EnsurePresenter()?.PreeditText;
+
+        public override Visual TextViewVisual => (Visual?)EnsurePresenter() ?? _filter;
+        public override bool SupportsPreedit => true;
+        public override bool SupportsSurroundingText => false;
+        public override string SurroundingText => "";
+
+        public override TextSelection Selection
+        {
+            get
+            {
+                var end = _filter.Text?.Length ?? 0;
+                return new TextSelection(end, end);
+            }
+            set { }
+        }
+
+        public override Rect CursorRectangle
+        {
+            get
+            {
+                var presenter = EnsurePresenter();
+                Visual source;
+                Rect rect;
+                if (presenter != null)
+                {
+                    source = presenter;
+                    rect = presenter.CursorRectangle;
+                }
+                else
+                {
+                    source = _filter;
+                    rect = new Rect(8, 4, 1, Math.Max(16, _filter.Bounds.Height - 8));
+                }
+
+                // TextInputMethodManager transforms CursorRectangle from the focused element to VisualRoot.
+                // Map the filter caret rect into the focused element's local coordinates so the OS IME
+                // candidate window stays anchored to the search box regardless of which control has focus.
+                var host = _focusHost;
+                if (host != null && host != source && source.TransformToVisual(host) is { } toHost)
+                    return rect.TransformToAABB(toHost);
+
+                return rect;
+            }
+        }
+
+        public void SetFocusHost(Visual? host)
+        {
+            _focusHost = host;
+            AttachPresenter();
+            SyncCaretToEnd();
+            RaiseCursorRectangleChanged();
+        }
+
+        public void AttachPresenter()
+        {
+            var presenter = _filter.FindDescendantOfType<TextPresenter>();
+            if (ReferenceEquals(presenter, _presenter))
+                return;
+
+            if (_presenter != null)
+            {
+                _presenter.CaretBoundsChanged -= OnPresenterCaretBoundsChanged;
+                _presenter.PropertyChanged -= OnPresenterPropertyChanged;
+            }
+
+            _presenter = presenter;
+            if (_presenter != null)
+            {
+                _presenter.CaretBoundsChanged += OnPresenterCaretBoundsChanged;
+                _presenter.PropertyChanged += OnPresenterPropertyChanged;
+            }
+
+            RaiseTextViewVisualChanged();
+            RaiseCursorRectangleChanged();
+        }
+
+        public void OnFilterTextChanged(bool fromTextInput)
+        {
+            if (_filter.IsKeyboardFocusWithin)
+            {
+                if (IsComposing || HasSavedPlaceholder)
+                    ResetComposition(notifyIme: false, clearPresenter: false);
+            }
+            else if (!fromTextInput)
+            {
+                ResetComposition(notifyIme: true);
+            }
+            else if ((IsComposing || HasSavedPlaceholder) && string.IsNullOrEmpty(PresenterPreeditText))
+            {
+                ResetComposition(notifyIme: false, clearPresenter: false);
+            }
+
+            RaiseCursorRectangleChanged();
+        }
+
+        public void ResetComposition(bool notifyIme = true, bool clearPresenter = true)
+        {
+            var presenter = EnsurePresenter();
+            var hadPresenterPreedit = clearPresenter
+                && presenter != null
+                && (!string.IsNullOrEmpty(presenter.PreeditText) || presenter.PreeditTextCursorPosition != null);
+            if (!IsComposing && !HasSavedPlaceholder && !hadPresenterPreedit)
+                return;
+
+            _preeditText = null;
+            RestorePlaceholder();
+
+            if (hadPresenterPreedit && presenter != null)
+            {
+                _updatingPreedit = true;
+                try
+                {
+                    presenter.SetCurrentValue(TextPresenter.PreeditTextProperty, null);
+                    presenter.SetCurrentValue(TextPresenter.PreeditTextCursorPositionProperty, null);
+                }
+                finally
+                {
+                    _updatingPreedit = false;
+                }
+            }
+
+            if (notifyIme)
+                RequestReset();
+
+            RaiseCursorRectangleChanged();
+        }
+
+        public override void SetPreeditText(string? preeditText) => SetPreeditText(preeditText, null);
+
+        public override void SetPreeditText(string? preeditText, int? cursorPos)
+        {
+            _preeditText = preeditText;
+            var hasPreedit = !string.IsNullOrEmpty(preeditText);
+
+            if (hasPreedit)
+            {
+                SyncCaretToEnd();
+                if (_savedPlaceholder == null && !string.IsNullOrEmpty(_filter.PlaceholderText))
+                {
+                    _savedPlaceholder = _filter.PlaceholderText;
+                    _filter.PlaceholderText = "";
+                }
+            }
+            else
+            {
+                RestorePlaceholder();
+            }
+
+            var presenter = EnsurePresenter();
+            if (presenter != null)
+            {
+                _updatingPreedit = true;
+                try
+                {
+                    presenter.SetCurrentValue(TextPresenter.PreeditTextProperty, preeditText);
+                    presenter.SetCurrentValue(TextPresenter.PreeditTextCursorPositionProperty, cursorPos);
+                }
+                finally
+                {
+                    _updatingPreedit = false;
+                }
+            }
+
+            RaiseCursorRectangleChanged();
+        }
+
+        private void RestorePlaceholder()
+        {
+            if (_savedPlaceholder != null)
+            {
+                _filter.PlaceholderText = _savedPlaceholder;
+                _savedPlaceholder = null;
+            }
+        }
+
+        private void SyncCaretToEnd()
+        {
+            if (_filter.IsKeyboardFocusWithin)
+                return;
+            var end = _filter.Text?.Length ?? 0;
+            if (_filter.CaretIndex != end)
+                _filter.CaretIndex = end;
+            if (_filter.SelectionStart != end || _filter.SelectionEnd != end)
+            {
+                _filter.SelectionStart = end;
+                _filter.SelectionEnd = end;
+            }
+            var presenter = EnsurePresenter();
+            if (presenter != null && presenter.CaretIndex != end)
+                presenter.SetCurrentValue(TextPresenter.CaretIndexProperty, end);
+        }
+
+        private TextPresenter? EnsurePresenter()
+        {
+            if (_presenter == null)
+                AttachPresenter();
+            return _presenter;
+        }
+
+        private void OnPresenterCaretBoundsChanged(object? sender, EventArgs e) => RaiseCursorRectangleChanged();
+
+        private void OnPresenterPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (_updatingPreedit || e.Property != TextPresenter.PreeditTextProperty)
+                return;
+            if (string.IsNullOrEmpty(e.NewValue as string) && (IsComposing || HasSavedPlaceholder))
+            {
+                _preeditText = null;
+                RestorePlaceholder();
+                RaiseCursorRectangleChanged();
+            }
+        }
     }
 }

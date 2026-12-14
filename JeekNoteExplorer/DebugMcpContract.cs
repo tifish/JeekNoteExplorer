@@ -29,6 +29,19 @@ public static class DebugMcpContract
         Tool("control_tree", "Dump the Avalonia control tree below a control.",
             new() { ["path"] = Prop("string", "Starting Control path (default MainForm)."), ["max_depth"] = Prop("integer", "Maximum depth (default 12).") }),
         Tool("probe_file_drop", "Test file, folder and note/asset copy and cut, including conflicts and shared assets, with temporary files.", new()),
+        Tool("get_input_state", "Inspect focus, search filter, IME composition/preedit state, and Win32 IMM32 context on the main window.", new()),
+        Tool("dispatch_input", "Drive focus, Win32 IME open state, IME composition/commit, text input, or key events on the main window for testing.",
+            new()
+            {
+                ["action"] = Prop("string", "One of: focus_tree, focus_filter, focus_window (activates main window and focuses the non-filter host), clear_focus, set_ime_open, ime_composition, text_input, key_down."),
+                ["value"] = Prop("boolean", "Boolean value for set_ime_open."),
+                ["preedit"] = Prop("string", "Preedit composition string for ime_composition (null to clear)."),
+                ["commit"] = Prop("string", "Committed text to raise via TextInputEvent after preedit (optional)."),
+                ["cursorPos"] = Prop("integer", "Optional preedit cursor index."),
+                ["text"] = Prop("string", "Text for text_input."),
+                ["key"] = Prop("string", "Avalonia Key enum name for key_down."),
+                ["modifiers"] = Prop("string", "Comma-separated KeyModifiers names for key_down."),
+            }, ["action"]),
         Tool("screenshot", "Render the open settings dialog or main window to PNG.", new()),
         Tool("read_logs", "Read the current app log tail.",
             new() { ["lines"] = Prop("integer", "Lines, 1-2000 (default 200)."), ["filter"] = Prop("string", "Case-insensitive filter.") }));

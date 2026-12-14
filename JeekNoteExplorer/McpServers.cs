@@ -1,7 +1,10 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -10,7 +13,7 @@ using JeekTools.Update;
 
 namespace JeekNoteExplorer;
 
-internal static class McpServers
+internal static partial class McpServers
 {
     private static async Task<T> OnUi<T>(Func<T> work)
     {
@@ -132,6 +135,8 @@ internal static class McpServers
             }
         }));
         host.AddTool("probe_file_drop", async _ => McpHost.ToolText(await OnUi(ProbeFileDrop)));
+        host.AddTool("get_input_state", async _ => McpHost.ToolText((await OnUi(() => BuildInputState(window))).ToJsonString()));
+        host.AddTool("dispatch_input", async args => McpHost.ToolText((await DispatchInputAsync(window, args)).ToJsonString()));
         host.AddTool("screenshot", async _ => await OnUi(() =>
         {
             Window target = window.SettingsDialog?.OwnedWindows.LastOrDefault(w => w.IsVisible)
@@ -249,6 +254,318 @@ internal static class McpServers
         File.SetAttributes(Path.Combine(targetAssets, image), FileAttributes.Normal);
         if (File.Exists(note.FullPath) || Directory.Exists(note.AssetsPath))
             throw new IOException("An exclusive cut left source entries.");
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("imm32.dll")]
+    private static partial nint ImmGetContext(nint hwnd);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ImmReleaseContext(nint hwnd, nint himc);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ImmGetOpenStatus(nint himc);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ImmSetOpenStatus(nint himc, [MarshalAs(UnmanagedType.Bool)] bool open);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32.dll")]
+    private static partial nint GetKeyboardLayout(uint threadId);
+
+    private static TextInputMethodClient? QueryActiveImClient(MainWindow window, out IInputElement? focused)
+    {
+        focused = window.FocusManager?.GetFocusedElement();
+        if (focused is not InputElement element)
+            return null;
+        if (!InputMethod.GetIsInputMethodEnabled(element))
+            return null;
+        var args = new TextInputMethodClientRequestedEventArgs
+        {
+            RoutedEvent = InputElement.TextInputMethodClientRequestedEvent,
+        };
+        element.RaiseEvent(args);
+        return args.Client;
+    }
+
+    private static JsonObject BuildInputState(MainWindow window)
+    {
+        var client = QueryActiveImClient(window, out var focused);
+        var hwnd = window.TryGetPlatformHandle()?.Handle ?? 0;
+        nint himc = 0;
+        bool? imeOpen = null;
+        if (hwnd != 0)
+        {
+            himc = ImmGetContext(hwnd);
+            if (himc != 0)
+            {
+                try { imeOpen = ImmGetOpenStatus(himc); }
+                finally { ImmReleaseContext(hwnd, himc); }
+            }
+        }
+
+        JsonObject? windowCursorRect = null;
+        if (client != null && focused is Visual focusedVisual && focusedVisual.TransformToVisual(window) is { } toWindow)
+        {
+            var rect = client.CursorRectangle.TransformToAABB(toWindow);
+            windowCursorRect = new JsonObject
+            {
+                ["x"] = Math.Round(rect.X, 1),
+                ["y"] = Math.Round(rect.Y, 1),
+                ["width"] = Math.Round(rect.Width, 1),
+                ["height"] = Math.Round(rect.Height, 1),
+            };
+        }
+
+        JsonObject? filterBounds = null;
+        if (window.DebugFilterBox.TransformToVisual(window) is { } filterToWindow)
+        {
+            var rect = new Rect(window.DebugFilterBox.Bounds.Size).TransformToAABB(filterToWindow);
+            filterBounds = new JsonObject
+            {
+                ["x"] = Math.Round(rect.X, 1),
+                ["y"] = Math.Round(rect.Y, 1),
+                ["width"] = Math.Round(rect.Width, 1),
+                ["height"] = Math.Round(rect.Height, 1),
+            };
+        }
+
+        var focusedLabel = focused switch
+        {
+            Control { Name: not null } c => $"{c.GetType().Name}#{c.Name}",
+            not null => focused.GetType().Name,
+            _ => null,
+        };
+
+        return new JsonObject
+        {
+            ["focusedControl"] = focusedLabel,
+            ["filterHasFocus"] = window.DebugFilterBox.IsKeyboardFocusWithin,
+            ["treeHasFocus"] = window.DebugTree.IsKeyboardFocusWithin,
+            ["emptyStateVisible"] = window.DebugEmptyStatePanel.IsVisible,
+            ["emptyStateHasFocus"] = window.DebugEmptyStatePanel.IsKeyboardFocusWithin,
+            ["isEditingNode"] = window.IsEditingNode,
+            ["editorHasFocus"] = window.DebugInlineEditor?.IsKeyboardFocusWithin ?? false,
+            ["filterText"] = window.DebugFilterBox.Text ?? "",
+            ["filterCaretIndex"] = window.DebugFilterBox.CaretIndex,
+            ["filterPreeditText"] = window.DebugFilterPreeditText,
+            ["filterPlaceholderText"] = window.DebugFilterBox.PlaceholderText ?? "",
+            ["isFilterComposing"] = window.DebugIsFilterComposing,
+            ["rowCount"] = window.RowCount,
+            ["matchCount"] = window.DebugMatchCount,
+            ["selectedName"] = window.DebugSelectedName,
+            ["selectedPath"] = window.DebugSelectedPath,
+            ["hwnd"] = $"0x{hwnd:X}",
+            ["himc"] = $"0x{himc:X}",
+            ["imeEnabled"] = himc != 0,
+            ["imeOpen"] = imeOpen,
+            ["keyboardLayout"] = $"0x{GetKeyboardLayout(0):X}",
+            ["imClientType"] = client?.GetType().Name,
+            ["imSupportsPreedit"] = client?.SupportsPreedit,
+            ["imCursorRectInWindow"] = windowCursorRect,
+            ["filterBoundsInWindow"] = filterBounds,
+        };
+    }
+
+    private static Task FlushUiAsync() =>
+        Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background).GetTask();
+
+    private static async Task<JsonObject> DispatchInputAsync(MainWindow window, JsonObject args)
+    {
+        var action = args["action"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing action.");
+
+        switch (action)
+        {
+            case "focus_tree":
+            {
+                var (succeeded, changed) = await OnUi(() =>
+                {
+                    var before = window.FocusManager?.GetFocusedElement();
+                    window.DebugFocusTree();
+                    var after = window.FocusManager?.GetFocusedElement();
+                    return (window.DebugTree.IsKeyboardFocusWithin, !ReferenceEquals(before, after));
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["focusSucceeded"] = succeeded;
+                state["focusChanged"] = changed;
+                return state;
+            }
+
+            case "focus_filter":
+            {
+                var (succeeded, changed) = await OnUi(() =>
+                {
+                    var before = window.FocusManager?.GetFocusedElement();
+                    var ok = window.DebugFilterBox.Focus();
+                    var after = window.FocusManager?.GetFocusedElement();
+                    return (ok || window.DebugFilterBox.IsKeyboardFocusWithin, !ReferenceEquals(before, after));
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["focusSucceeded"] = succeeded;
+                state["focusChanged"] = changed;
+                return state;
+            }
+
+            case "focus_window":
+            {
+                var (succeeded, changed) = await OnUi(() =>
+                {
+                    var before = window.FocusManager?.GetFocusedElement();
+                    window.Activate();
+                    var ok = window.Focusable && window.Focus();
+                    if (!ok)
+                    {
+                        window.DebugFocusTree();
+                        ok = window.DebugTree.IsKeyboardFocusWithin;
+                    }
+                    var after = window.FocusManager?.GetFocusedElement();
+                    return (ok, !ReferenceEquals(before, after));
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["focusSucceeded"] = succeeded;
+                state["focusChanged"] = changed;
+                return state;
+            }
+
+            case "clear_focus":
+            {
+                var (succeeded, changed) = await OnUi(() =>
+                {
+                    var before = window.FocusManager?.GetFocusedElement();
+                    window.FocusManager?.Focus(null);
+                    var after = window.FocusManager?.GetFocusedElement();
+                    return (after == null, !ReferenceEquals(before, after));
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["focusSucceeded"] = succeeded;
+                state["focusChanged"] = changed;
+                return state;
+            }
+
+            case "set_ime_open":
+            {
+                var open = args["value"]?.GetValue<bool>() ?? true;
+                var ok = await OnUi(() =>
+                {
+                    var hwnd = window.TryGetPlatformHandle()?.Handle ?? 0;
+                    var himc = hwnd != 0 ? ImmGetContext(hwnd) : 0;
+                    if (himc == 0) return false;
+                    try { return ImmSetOpenStatus(himc, open); }
+                    finally { ImmReleaseContext(hwnd, himc); }
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["setImeOpenSucceeded"] = ok;
+                return state;
+            }
+
+            case "ime_composition":
+            {
+                var preedit = args["preedit"]?.GetValue<string>();
+                var commit = args["commit"]?.GetValue<string>();
+                var cursorPos = args["cursorPos"]?.GetValue<int>();
+
+                await OnUi(() =>
+                {
+                    var client = QueryActiveImClient(window, out _)
+                        ?? throw new InvalidOperationException("No active TextInputMethodClient for the focused control.");
+                    client.SetPreeditText(preedit, cursorPos ?? preedit?.Length);
+                    return 0;
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var during = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+
+                if (commit != null)
+                {
+                    await OnUi(() =>
+                    {
+                        var client = QueryActiveImClient(window, out var focused);
+                        client?.SetPreeditText(null, null);
+                        if (focused is InputElement target)
+                        {
+                            target.RaiseEvent(new TextInputEventArgs
+                            {
+                                RoutedEvent = InputElement.TextInputEvent,
+                                Text = commit,
+                            });
+                        }
+                        return 0;
+                    }).ConfigureAwait(false);
+                    await FlushUiAsync().ConfigureAwait(false);
+                }
+
+                var after = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                return new JsonObject
+                {
+                    ["during"] = during,
+                    ["after"] = after,
+                };
+            }
+
+            case "text_input":
+            {
+                var text = args["text"]?.GetValue<string>() ?? "";
+                var handled = await OnUi(() =>
+                {
+                    var target = window.FocusManager?.GetFocusedElement() as InputElement ?? window;
+                    var ev = new TextInputEventArgs
+                    {
+                        RoutedEvent = InputElement.TextInputEvent,
+                        Text = text,
+                    };
+                    target.RaiseEvent(ev);
+                    return ev.Handled;
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["handled"] = handled;
+                return state;
+            }
+
+            case "key_down":
+            {
+                var keyName = args["key"]?.GetValue<string>()
+                    ?? throw new ArgumentException("Missing key.");
+                var key = Enum.Parse<Key>(keyName, ignoreCase: true);
+                var modText = args["modifiers"]?.GetValue<string>();
+                var modifiers = KeyModifiers.None;
+                if (!string.IsNullOrWhiteSpace(modText))
+                {
+                    foreach (var part in modText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        modifiers |= Enum.Parse<KeyModifiers>(part, ignoreCase: true);
+                }
+                var handled = await OnUi(() =>
+                {
+                    var target = window.FocusManager?.GetFocusedElement() as InputElement ?? window;
+                    var ev = new KeyEventArgs
+                    {
+                        RoutedEvent = InputElement.KeyDownEvent,
+                        Key = key,
+                        KeyModifiers = modifiers,
+                    };
+                    target.RaiseEvent(ev);
+                    return ev.Handled;
+                }).ConfigureAwait(false);
+                await FlushUiAsync().ConfigureAwait(false);
+                var state = await OnUi(() => BuildInputState(window)).ConfigureAwait(false);
+                state["handled"] = handled;
+                return state;
+            }
+
+            default:
+                throw new ArgumentException($"Unknown action: {action}");
+        }
     }
 #endif
 }
