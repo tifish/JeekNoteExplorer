@@ -51,7 +51,8 @@ sealed partial class MainWindow
         var key = (uint)KeyInterop.VirtualKeyFromKey(hotkey.KeyCode);
         if (hotkey.KeyCode == Key.None || key == 0)
         {
-            _status.Text = _hotkeyError = $"Shortcut unavailable: {text}";
+            _hotkeyError = $"Shortcut unavailable: {text}";
+            UpdateStatus();
             return false;
         }
         var id = _hotkeyId == 1 ? 2 : 1;
@@ -59,7 +60,8 @@ sealed partial class MainWindow
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error());
             Log.ZLogWarning(error, $"Could not register hotkey {name}");
-            _status.Text = _hotkeyError = $"Shortcut unavailable: {name}";
+            _hotkeyError = $"Shortcut unavailable: {name}";
+            UpdateStatus();
             return false;
         }
         if (_hotkeyId != 0) UnregisterHotKey(_hwnd, _hotkeyId);
@@ -119,7 +121,9 @@ sealed partial class MainWindow
         if (Settings.CheckAtStartup) CheckUpdates(false);
     }
 
-    public async void CheckUpdates(bool manual)
+    public async void CheckUpdates(bool manual) => await CheckUpdatesAsync(manual);
+
+    internal async Task CheckUpdatesAsync(bool manual)
     {
         if (_checking) return;
         _checking = true;
@@ -128,19 +132,24 @@ sealed partial class MainWindow
         {
             if (_updates.IsDevVersion)
             {
-                if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this, "Updates are disabled for development builds.", "OK", null);
+                if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this,
+                    "Updates are disabled for development builds.", "OK", null,
+                    title: "Updates", kind: DialogKind.Info);
                 return;
             }
             var check = await _updates.CheckAsync();
             if (check == null)
             {
-                if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this, "Jeek Note is up to date.", "OK", null);
+                if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this,
+                    "Jeek Note is up to date.", "OK", null,
+                    title: "Up to Date", kind: DialogKind.Info);
                 return;
             }
             var exe = await PrepareUpdate(check);
             ShowApp();
             if (await Dialog.Ask(SettingsDialog ?? (Window)this,
-                $"Install {check.Manifest.DisplayVersion} and restart Jeek Note?", "Restart", "Later") != true) return;
+                $"Install {check.Manifest.DisplayVersion} and restart Jeek Note?", "Restart", "Later",
+                title: "Update Available", kind: DialogKind.Info) != true) return;
             AppSettings.Save();
             _updates.LaunchApplyUpdate(exe, AppContext.BaseDirectory);
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -148,8 +157,9 @@ sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            _status.Text = ex.Message;
-            if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this, ex.Message, "OK", null);
+            SetStatus(ex.Message, StatusLevel.Error);
+            if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this, ex.Message, "OK", null,
+                title: "Update Failed", kind: DialogKind.Warning);
         }
         finally { _checking = false; }
     }

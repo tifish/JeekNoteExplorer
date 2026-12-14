@@ -25,6 +25,7 @@ class Document
     public string Name { get; init; } = "";
     public string FullPath { get; set; } = "";
     public string AssetsPath => Path.ChangeExtension(FullPath, ".assets");
+    public bool HasAssets { get; set; }
 
     public Folder? Parent { get; set; }
     public virtual bool IsFile => true;
@@ -35,17 +36,84 @@ class Document
         if (filters.Count == 0)
             return true;
 
-        if (
-            filters.All(filter =>
-                Name.Contains(filter, StringComparison.InvariantCultureIgnoreCase)
-            )
-        )
+        if (IsDirectMatch(filters))
             return true;
 
         var pinyinName = _initials ??= Pinyin.GetInitials(Name);
         return filters.All(filter =>
             pinyinName.Contains(filter, StringComparison.InvariantCultureIgnoreCase)
         );
+    }
+
+    public bool IsDirectMatch(IReadOnlyList<string> filters)
+    {
+        for (var i = 0; i < filters.Count; i++)
+        {
+            if (!Name.Contains(filters[i], StringComparison.InvariantCultureIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
+    public bool IsPinyinMatch(IReadOnlyList<string> filters)
+    {
+        if (filters.Count == 0 || IsDirectMatch(filters))
+            return false;
+
+        var pinyinName = _initials ??= Pinyin.GetInitials(Name);
+        for (var i = 0; i < filters.Count; i++)
+        {
+            if (!pinyinName.Contains(filters[i], StringComparison.InvariantCultureIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
+    public List<(int Start, int Length)> GetMatchRanges(IReadOnlyList<string> filters)
+    {
+        var result = new List<(int Start, int Length)>();
+        if (filters.Count == 0 || string.IsNullOrEmpty(Name))
+            return result;
+
+        var intervals = new List<(int Start, int End)>();
+        for (var i = 0; i < filters.Count; i++)
+        {
+            var term = filters[i];
+            if (string.IsNullOrEmpty(term))
+                continue;
+            var pos = 0;
+            while (pos < Name.Length)
+            {
+                var idx = Name.IndexOf(term, pos, StringComparison.InvariantCultureIgnoreCase);
+                if (idx < 0)
+                    break;
+                intervals.Add((idx, idx + term.Length));
+                pos = idx + term.Length;
+            }
+        }
+
+        if (intervals.Count == 0)
+            return result;
+
+        intervals.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.End.CompareTo(b.End));
+        var curStart = intervals[0].Start;
+        var curEnd = intervals[0].End;
+        for (var i = 1; i < intervals.Count; i++)
+        {
+            var (start, end) = intervals[i];
+            if (start <= curEnd)
+            {
+                if (end > curEnd) curEnd = end;
+            }
+            else
+            {
+                result.Add((curStart, curEnd - curStart));
+                curStart = start;
+                curEnd = end;
+            }
+        }
+        result.Add((curStart, curEnd - curStart));
+        return result;
     }
 
     public bool OpenFile()

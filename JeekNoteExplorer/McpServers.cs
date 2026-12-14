@@ -124,7 +124,7 @@ internal static class McpServers
                 if (visual is Control { Name: not null } c) text.Append(" #").Append(c.Name);
                 text.Append(' ').Append(visual.Bounds);
                 if (!visual.IsVisible) text.Append(" hidden");
-                if (visual is TextBlock block) text.Append(' ').Append(block.Text);
+                if (visual is TextBlock block) text.Append(' ').Append(block.Text ?? block.Inlines?.Text);
                 if (visual is TextBox box) text.Append(' ').Append(box.Text);
                 text.AppendLine();
                 if (level < depth)
@@ -134,7 +134,10 @@ internal static class McpServers
         host.AddTool("probe_file_drop", async _ => McpHost.ToolText(await OnUi(ProbeFileDrop)));
         host.AddTool("screenshot", async _ => await OnUi(() =>
         {
-            Window target = window.SettingsDialog ?? (Window)window;
+            Window target = window.SettingsDialog?.OwnedWindows.LastOrDefault(w => w.IsVisible)
+                ?? (Window?)window.SettingsDialog
+                ?? window.OwnedWindows.LastOrDefault(w => w.IsVisible)
+                ?? window;
             var scale = target.RenderScaling;
             var size = PixelSize.FromSize(target.Bounds.Size, scale);
             using var bitmap = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));

@@ -1,29 +1,129 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia.Win32;
 
 namespace JeekNoteExplorer;
 
+internal enum StatusLevel
+{
+    Normal,
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
 sealed partial class MainWindow : Window
 {
+    private const double RowHeight = 30.0;
+
     public static MainWindow? Instance { get; private set; }
     public SettingsWindow? SettingsDialog { get; private set; }
 
-    private readonly TextBox _filter = new() { Name = "filterTextBox", PlaceholderText = "Filter notes" };
-    private readonly CheckBox _all = new() { Name = "filterAllCheckBox", Content = "Filter all", IsChecked = true };
-    private readonly ListBox _tree = new() { Name = "noteTreeView" };
-    private readonly TextBlock _status = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBox _filter = new()
+    {
+        Name = "filterTextBox",
+        PlaceholderText = "Search notes… (Ctrl+F)",
+    };
+    private readonly CheckBox _all = new()
+    {
+        Name = "filterAllCheckBox",
+        IsChecked = true,
+        Focusable = false,
+    };
+    private readonly Border _matchCountBadge = new()
+    {
+        Name = "matchCountBadge",
+        CornerRadius = new CornerRadius(9),
+        Padding = new Thickness(6, 1),
+        VerticalAlignment = VerticalAlignment.Center,
+        IsVisible = false,
+    };
+    private readonly TextBlock _matchCountText = new()
+    {
+        FontSize = 11,
+        FontWeight = FontWeight.SemiBold,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+    private readonly Button _clearFilterButton = new()
+    {
+        Name = "clearFilterButton",
+        Focusable = false,
+        Width = 24,
+        Height = 24,
+        MinWidth = 24,
+        MinHeight = 24,
+        Padding = new Thickness(0),
+        IsVisible = false,
+    };
+    private readonly ListBox _tree = new() { Name = "noteTreeView", Focusable = true };
+    private readonly StackPanel _emptyStatePanel = new()
+    {
+        Name = "emptyStatePanel",
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
+        Spacing = 10,
+        Margin = new Thickness(24),
+        MaxWidth = 300,
+        IsVisible = false,
+    };
+    private readonly PathIcon _statusIcon = new()
+    {
+        Width = 13,
+        Height = 13,
+        VerticalAlignment = VerticalAlignment.Center,
+        IsVisible = false,
+    };
+    private readonly TextBlock _status = new()
+    {
+        Name = "statusText",
+        FontSize = 12,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+    private readonly Button _hotkeyBadge = new()
+    {
+        Name = "hotkeyBadge",
+        Focusable = false,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+    private readonly Button _newFileBtn;
+    private readonly Button _newFolderBtn;
+    private readonly Button _renameBtn;
+    private readonly Button _deleteBtn;
+    private readonly Button _refreshBtn;
+    private readonly Button _settingsBtn;
+
+    private readonly MenuItem _ctxOpen;
+    private readonly MenuItem _ctxExplore;
+    private readonly MenuItem _ctxNewFile;
+    private readonly MenuItem _ctxNewFolder;
+    private readonly MenuItem _ctxRename;
+    private readonly MenuItem _ctxDelete;
+    private readonly MenuItem _ctxCopy;
+    private readonly MenuItem _ctxCut;
+    private readonly MenuItem _ctxPaste;
+
     private readonly HashSet<string> _collapsed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
     private List<Row> _rows = [];
-    private sealed record Row(Document Doc, int Depth, bool Expanded, bool Match, bool Editing = false);
+    private List<string> _currentFilters = [];
+    private string _lastFilterKey = "";
+    private string? _cutPath;
+    private bool _transientStatus;
+
+    private sealed record Row(Document Doc, int Depth, bool Expanded, bool Match, bool Editing = false, bool HasAssets = false, bool IsCut = false);
     private Row? Selected => _tree.SelectedItem as Row;
     private string? _beforeFilter;
     private string? _hotkeyError;
@@ -31,50 +131,214 @@ sealed partial class MainWindow : Window
     private TextBox? _editor;
     private Document? _editing;
     private bool _creating;
+
     public int RowCount => _rows.Count;
     internal bool IsEditingNode => _editor != null;
-    internal void SetStatus(string text) => _status.Text = text;
+    internal string? HotkeyError => _hotkeyError;
+
+    internal void SetStatus(string text) => SetStatus(text, StatusLevel.Normal, autoClear: false);
+
+    internal void SetStatus(string text, StatusLevel level, bool autoClear = false)
+    {
+        _statusTimer.Stop();
+        _transientStatus = autoClear;
+        ApplyStatusVisual(text, level);
+        if (autoClear)
+            _statusTimer.Start();
+    }
+
+#if DEBUG
+    internal string DebugSetTheme(string variant)
+    {
+        if (Application.Current != null)
+        {
+            Application.Current.RequestedThemeVariant = variant.Trim().ToLowerInvariant() switch
+            {
+                "light" => ThemeVariant.Light,
+                "dark" => ThemeVariant.Dark,
+                _ => ThemeVariant.Default,
+            };
+        }
+        return ActualThemeVariant.ToString();
+    }
+#endif
 
     public MainWindow()
     {
         Instance = this;
         Title = "Jeek Note";
-        Width = 530;
-        Height = 690;
+        Width = 540;
+        Height = 700;
         MinWidth = 440;
-        MinHeight = 300;
+        MinHeight = 340;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        AppTheme.ApplyWindowChrome(this);
+
         using var icon = AssetLoader.Open(new Uri("avares://JeekNoteExplorer/Resources/App.ico"));
         Icon = new WindowIcon(icon);
-        var grid = new Grid { RowDefinitions = new("Auto,*,Auto,Auto"), Margin = new(12), RowSpacing = 8 };
-        var search = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 12 };
-        search.Children.Add(_filter);
-        Grid.SetColumn(_all, 1);
-        search.Children.Add(_all);
-        grid.Children.Add(search);
-        Grid.SetRow(_tree, 1);
-        grid.Children.Add(_tree);
-        Grid.SetRow(_status, 2);
-        grid.Children.Add(_status);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var (label, key) in new[] { ("New file", Key.N), ("Folder", Key.F7), ("Rename", Key.F2),
-                     ("Delete", Key.Delete), ("Settings", Key.S) })
-            buttons.Children.Add(ButtonFor(label, () => Command(key)));
-        Grid.SetRow(buttons, 3);
-        grid.Children.Add(buttons);
-        Content = grid;
 
-        _tree.ItemTemplate = new FuncDataTemplate<Row>((row, _) => row == null ? null : MakeRow(row));
-        _tree.ContextMenu = new ContextMenu();
-        foreach (var (label, key) in new[] { ("Open", Key.Enter), ("New file    Ctrl+N", Key.N),
-                     ("New folder    F7", Key.F7), ("Show in Explorer", Key.E), ("Rename    F2", Key.F2),
-                     ("Delete    Del", Key.Delete), ("Copy    Ctrl+C", Key.C), ("Cut    Ctrl+X", Key.X),
-                     ("Paste    Ctrl+V", Key.V) })
+        // Layer 1: Top search bar + scope capsule
+        _filter.Classes.Add("search-box");
+        var searchIcon = Icons.Create(Icons.Search, 14, AppTheme.TextMutedBrush);
+        searchIcon.Margin = new Thickness(10, 0, 2, 0);
+        searchIcon.VerticalAlignment = VerticalAlignment.Center;
+        _filter.InnerLeftContent = searchIcon;
+
+        _matchCountBadge.Child = _matchCountText;
+        _clearFilterButton.Classes.Add("icon-ghost");
+        _clearFilterButton.Content = Icons.Create(Icons.Clear, 11, AppTheme.TextSecondaryBrush);
+        ToolTip.SetTip(_clearFilterButton, "Clear filter (Esc)");
+        AutomationProperties.SetName(_clearFilterButton, "Clear filter");
+        _clearFilterButton.Click += (_, _) =>
         {
-            var item = new MenuItem { Header = label };
-            item.Click += (_, _) => Command(key);
-            _tree.ContextMenu.Items.Add(item);
-        }
+            _filter.Text = "";
+            FocusTree();
+        };
+
+        _filter.InnerRightContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _matchCountBadge, _clearFilterButton },
+        };
+
+        _all.Classes.Add("scope-pill");
+        UpdateScopePillVisual();
+
+        var searchBar = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
+        searchBar.Children.Add(_filter);
+        Grid.SetColumn(_all, 1);
+        searchBar.Children.Add(_all);
+
+        // Layer 2: Compact borderless icon toolbar
+        _newFileBtn = MakeToolbarButton("newFileButton", Icons.NewFile, "New file (Ctrl+N)", () => Command(Key.N));
+        _newFolderBtn = MakeToolbarButton("newFolderButton", Icons.NewFolder, "New folder (F7)", () => Command(Key.F7));
+        _renameBtn = MakeToolbarButton("renameButton", Icons.Rename, "Rename (F2)", () => Command(Key.F2));
+        _deleteBtn = MakeToolbarButton("deleteButton", Icons.Delete, "Delete (Del)", () => Command(Key.Delete));
+        _refreshBtn = MakeToolbarButton("refreshButton", Icons.Refresh, "Refresh (F5)", () => Command(Key.F5));
+        _settingsBtn = MakeToolbarButton("settingsButton", Icons.Settings, "Settings (Ctrl+Alt+S)", () => Command(Key.S));
+
+        var toolbarDivider = new Border
+        {
+            Width = 1,
+            Height = 14,
+            Margin = new Thickness(4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        toolbarDivider[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.DividerBrush);
+
+        var leftTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _newFileBtn, _newFolderBtn, toolbarDivider, _renameBtn, _deleteBtn },
+        };
+        var rightTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _refreshBtn, _settingsBtn },
+        };
+        var toolbar = new Grid
+        {
+            Name = "toolbarPanel",
+            ColumnDefinitions = new("*,Auto"),
+            Margin = new Thickness(2, -2, 2, -2),
+        };
+        toolbar.Children.Add(leftTools);
+        Grid.SetColumn(rightTools, 1);
+        toolbar.Children.Add(rightTools);
+
+        // Layer 3: Rounded card tree list + empty state overlay
+        _tree.Classes.Add("note-tree");
+        _tree.ItemTemplate = new FuncDataTemplate<Row>((row, _) => row == null ? null : MakeRow(row));
+        ScrollViewer.SetHorizontalScrollBarVisibility(_tree, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
+
+        var treeHost = new Grid { Children = { _tree, _emptyStatePanel } };
+        var treeCard = new Border
+        {
+            ClipToBounds = true,
+            Child = treeHost,
+        };
+        treeCard.Classes.Add("card");
+
+        // Context menu with native InputGesture, 14px vector icons, and 4 logical groups
+        _ctxOpen = MakeMenuItem("Open", Icons.FileGeneric, new KeyGesture(Key.Enter), () => Command(Key.Enter));
+        _ctxExplore = MakeMenuItem("Show in Explorer", Icons.OpenExplorer, null, () => Command(Key.E));
+        _ctxNewFile = MakeMenuItem("New file", Icons.NewFile, new KeyGesture(Key.N, KeyModifiers.Control), () => Command(Key.N));
+        _ctxNewFolder = MakeMenuItem("New folder", Icons.NewFolder, new KeyGesture(Key.F7), () => Command(Key.F7));
+        _ctxRename = MakeMenuItem("Rename", Icons.Rename, new KeyGesture(Key.F2), () => Command(Key.F2));
+        _ctxDelete = MakeMenuItem("Delete", Icons.Delete, new KeyGesture(Key.Delete), () => Command(Key.Delete));
+        _ctxCopy = MakeMenuItem("Copy", Icons.Copy, new KeyGesture(Key.C, KeyModifiers.Control), () => Command(Key.C));
+        _ctxCut = MakeMenuItem("Cut", Icons.Cut, new KeyGesture(Key.X, KeyModifiers.Control), () => Command(Key.X));
+        _ctxPaste = MakeMenuItem("Paste", Icons.Paste, new KeyGesture(Key.V, KeyModifiers.Control), () => Command(Key.V));
+
+        var contextMenu = new ContextMenu
+        {
+            Items =
+            {
+                _ctxOpen, _ctxExplore,
+                new Separator(),
+                _ctxNewFile, _ctxNewFolder,
+                new Separator(),
+                _ctxRename, _ctxDelete,
+                new Separator(),
+                _ctxCopy, _ctxCut, _ctxPaste,
+            },
+        };
+        contextMenu.Opening += (_, _) => UpdateContextMenuState();
+        _tree.ContextMenu = contextMenu;
+
+        // Layer 4: Bottom semantic status bar + hotkey badge
+        _hotkeyBadge.Classes.Add("hotkey-badge");
+        _hotkeyBadge.Click += (_, _) => OpenSettings();
+
+        var statusLeft = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        statusLeft.Children.Add(_statusIcon);
+        Grid.SetColumn(_status, 1);
+        statusLeft.Children.Add(_status);
+
+        var statusBar = new Grid
+        {
+            ColumnDefinitions = new("*,Auto"),
+            ColumnSpacing = 8,
+            MinHeight = 24,
+            Margin = new Thickness(2, 0, 2, 0),
+        };
+        statusBar.Children.Add(statusLeft);
+        Grid.SetColumn(_hotkeyBadge, 1);
+        statusBar.Children.Add(_hotkeyBadge);
+
+        // Assemble 4-layer root layout
+        var rootGrid = new Grid
+        {
+            RowDefinitions = new("Auto,Auto,*,Auto"),
+            Margin = new Thickness(12, 10, 12, 10),
+            RowSpacing = 8,
+        };
+        rootGrid.Children.Add(searchBar);
+        Grid.SetRow(toolbar, 1);
+        rootGrid.Children.Add(toolbar);
+        Grid.SetRow(treeCard, 2);
+        rootGrid.Children.Add(treeCard);
+        Grid.SetRow(statusBar, 3);
+        rootGrid.Children.Add(statusBar);
+        Content = rootGrid;
+
+        // Events & bindings
+        _statusTimer.Tick += (_, _) =>
+        {
+            _statusTimer.Stop();
+            _transientStatus = false;
+            UpdateStatus();
+        };
+
+        _tree.SelectionChanged += (_, _) => UpdateToolbarState();
         _tree.AddHandler(PointerPressedEvent, (_, e) =>
         {
             if (e.GetCurrentPoint(_tree).Properties.IsRightButtonPressed &&
@@ -87,26 +351,40 @@ sealed partial class MainWindow : Window
         };
         _filter.TextChanged += (_, _) =>
         {
+            var hasText = !string.IsNullOrEmpty(_filter.Text);
+            _clearFilterButton.IsVisible = hasText;
             if (string.IsNullOrWhiteSpace(_filter.Text)) _beforeFilter = null;
             else _beforeFilter ??= Selected?.Doc.FullPath;
             RefreshTree();
         };
-        _all.IsCheckedChanged += (_, _) => { RefreshTree(); _tree.Focus(); };
+        _all.IsCheckedChanged += (_, _) =>
+        {
+            UpdateScopePillVisual();
+            RefreshTree();
+            FocusTree();
+        };
         AddHandler(KeyDownEvent, OnShortcut, RoutingStrategies.Tunnel);
         AddHandler(TextInputEvent, (_, e) =>
         {
-            if (_editor != null || _filter.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text)) return;
+            if (_editor != null || _filter.IsKeyboardFocusWithin
+                || string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0])) return;
             _filter.Text += e.Text;
             _filter.CaretIndex = _filter.Text.Length;
             e.Handled = true;
         }, RoutingStrategies.Tunnel);
+
         RootFolder.Changed += (_, _) => RefreshTree();
         RootFolder.Root.FullPath = Settings.NoteFolder;
         RootFolder.Refresh();
         AppSettings.StartRoamingWatcher();
         Win32Properties.AddWndProcHookCallback(this, WndProc);
         Opened += OnFirstOpen;
-        Activated += (_, _) => EnsureVisible();
+        Activated += (_, _) =>
+        {
+            EnsureVisible();
+            if (_editor == null && !_filter.IsKeyboardFocusWithin && !_tree.IsKeyboardFocusWithin)
+                FocusTree();
+        };
         Closing += (_, e) =>
         {
             if (e.CloseReason != WindowCloseReason.WindowClosing) return;
@@ -119,7 +397,7 @@ sealed partial class MainWindow : Window
     {
         Opened -= OnFirstOpen;
         RegisterWakeUpHotkey(Settings.WakeUpKey);
-        _tree.Focus();
+        FocusTree();
         StartUpdates();
     }
 
@@ -130,29 +408,282 @@ sealed partial class MainWindow : Window
         return button;
     }
 
+    private static Button MakeToolbarButton(string name, StreamGeometry icon, string tip, Action action)
+    {
+        var button = new Button
+        {
+            Name = name,
+            Focusable = false,
+            Content = Icons.Create(icon, 15),
+        };
+        button.Classes.Add("icon-ghost");
+        ToolTip.SetTip(button, tip);
+        AutomationProperties.SetName(button, tip);
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private static MenuItem MakeMenuItem(string header, StreamGeometry icon, KeyGesture? gesture, Action action)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            Icon = Icons.Create(icon, 14, AppTheme.TextSecondaryBrush),
+            InputGesture = gesture,
+        };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private void UpdateScopePillVisual()
+    {
+        var all = _all.IsChecked == true;
+        var icon = Icons.Create(all ? Icons.Globe : Icons.FolderScope, 13);
+        var label = new TextBlock
+        {
+            Text = all ? "All" : "Local",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _all.Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { icon, label },
+        };
+        ToolTip.SetTip(_all, all
+            ? "Searching all folders (click to limit to current folder)"
+            : "Searching current folder only (click to search all folders)");
+    }
+
+    private void UpdateToolbarState()
+    {
+        var hasSelection = Selected != null && !IsEditingNode;
+        _newFileBtn.IsEnabled = !IsEditingNode;
+        _newFolderBtn.IsEnabled = !IsEditingNode;
+        _renameBtn.IsEnabled = hasSelection;
+        _deleteBtn.IsEnabled = hasSelection;
+        _refreshBtn.IsEnabled = !IsEditingNode;
+    }
+
+    private void UpdateContextMenuState()
+    {
+        var hasSelection = Selected != null && !IsEditingNode;
+        var hasRoot = Directory.Exists(RootFolder.Root.FullPath) && !IsEditingNode;
+        _ctxOpen.IsEnabled = hasSelection;
+        _ctxExplore.IsEnabled = hasSelection;
+        _ctxRename.IsEnabled = hasSelection;
+        _ctxDelete.IsEnabled = hasSelection;
+        _ctxCopy.IsEnabled = hasSelection;
+        _ctxCut.IsEnabled = hasSelection;
+        _ctxNewFile.IsEnabled = hasRoot;
+        _ctxNewFolder.IsEnabled = hasRoot;
+        _ctxPaste.IsEnabled = hasRoot;
+    }
+
     private Control MakeRow(Row row)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(row.Depth * 18, 0, 0, 0) };
-        if (row.Doc.IsFolder)
+        var grid = new Grid
         {
-            var toggle = ButtonFor(row.Expanded ? "▾" : "▸", () => Toggle(row));
-            toggle.Padding = new(3, 0);
-            toggle.Width = 24;
-            toggle.Focusable = false;
-            panel.Children.Add(toggle);
+            Height = RowHeight,
+            ColumnDefinitions = new("Auto,Auto,Auto,*,Auto"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        if (row.IsCut)
+            grid.Opacity = 0.45;
+
+        // Col 0: Indent guides (16px per level with 1px subtle vertical guide line)
+        if (row.Depth > 0)
+        {
+            var guides = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Height = RowHeight,
+                VerticalAlignment = VerticalAlignment.Stretch,
+            };
+            for (var level = 0; level < row.Depth; level++)
+            {
+                var line = new Border
+                {
+                    Width = 1,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(9, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                };
+                line[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.IndentGuideBrush);
+                guides.Children.Add(new Border
+                {
+                    Width = 16,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    Child = line,
+                });
+            }
+            grid.Children.Add(guides);
         }
-        else panel.Children.Add(new TextBlock { Text = "·", Width = 24, TextAlignment = TextAlignment.Center });
-        panel.Children.Add(row.Editing ? _editor! : new TextBlock
+
+        // Col 1: Expander chevron (hidden for files and directory links)
+        if (row.Doc is Folder folder && !folder.IsDirectoryLink)
         {
-            Text = row.Doc.Name, VerticalAlignment = VerticalAlignment.Center,
-            Opacity = row.Match ? 1 : .6, FontWeight = row.Doc.IsFolder ? FontWeight.SemiBold : FontWeight.Normal,
-        });
-        return panel;
+            var chevron = new Button
+            {
+                Focusable = false,
+                Content = Icons.Create(row.Expanded ? Icons.ChevronDown : Icons.ChevronRight, 9, AppTheme.TextMutedBrush),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            chevron.Classes.Add("tree-chevron");
+            chevron.Click += (_, _) => Toggle(row);
+            Grid.SetColumn(chevron, 1);
+            grid.Children.Add(chevron);
+        }
+        else
+        {
+            var spacer = new Border { Width = 20, Height = 20 };
+            Grid.SetColumn(spacer, 1);
+            grid.Children.Add(spacer);
+        }
+
+        // Col 2: File / folder type icon
+        var docIcon = Icons.ForDocument(row.Doc, row.Expanded, 15);
+        var iconSlot = new Border
+        {
+            Width = 20,
+            Margin = new Thickness(1, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = docIcon,
+        };
+        Grid.SetColumn(iconSlot, 2);
+        grid.Children.Add(iconSlot);
+
+        // Col 3: Name label (with search highlights) or elastic inline editor
+        if (row.Editing && _editor != null)
+        {
+            Grid.SetColumn(_editor, 3);
+            grid.Children.Add(_editor);
+        }
+        else
+        {
+            var label = BuildRowLabel(row);
+            Grid.SetColumn(label, 3);
+            grid.Children.Add(label);
+        }
+
+        // Col 4: Trailing micro-badges (Directory link capsule, Pinyin badge, Attachment icon)
+        if (!row.Editing)
+        {
+            StackPanel? badges = null;
+            void AddBadge(Control badge)
+            {
+                badges ??= new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 5,
+                    Margin = new Thickness(6, 0, 4, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                badges.Children.Add(badge);
+            }
+
+            if (row.Doc is Folder { IsDirectoryLink: true })
+            {
+                var linkText = new TextBlock { Text = "Link", FontSize = 10, FontWeight = FontWeight.Medium };
+                linkText[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextSecondaryBrush);
+                var linkPill = new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 1),
+                    BorderThickness = new Thickness(1),
+                    Child = linkText,
+                };
+                linkPill[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.SubtleSurfaceBg);
+                linkPill[!Border.BorderBrushProperty] = AppTheme.Dyn(AppTheme.BorderSubtleBrush);
+                AddBadge(linkPill);
+            }
+
+            if (_currentFilters.Count > 0 && row.Match && row.Doc.IsPinyinMatch(_currentFilters))
+            {
+                var pyText = new TextBlock { Text = "PY", FontSize = 10, FontWeight = FontWeight.SemiBold };
+                pyText[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.PinyinBadgeFg);
+                var pyPill = new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(4, 1),
+                    Child = pyText,
+                };
+                pyPill[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.PinyinBadgeBg);
+                ToolTip.SetTip(pyPill, "Matched by Pinyin initials");
+                AddBadge(pyPill);
+            }
+
+            if (row.Doc.IsFile && row.HasAssets)
+            {
+                var clip = Icons.Create(Icons.Attachment, 12, AppTheme.TextMutedBrush);
+                clip.Name = "attachmentIcon";
+                ToolTip.SetTip(clip, "Has companion .assets folder");
+                AddBadge(clip);
+            }
+
+            if (badges != null)
+            {
+                Grid.SetColumn(badges, 4);
+                grid.Children.Add(badges);
+            }
+        }
+
+        return grid;
+    }
+
+    private TextBlock BuildRowLabel(Row row)
+    {
+        var tb = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            FontSize = 13,
+            FontWeight = row.Doc.IsFolder ? FontWeight.Medium : FontWeight.Normal,
+        };
+        tb[!TextBlock.ForegroundProperty] = AppTheme.Dyn(row.Match ? AppTheme.TextPrimaryBrush : AppTheme.TextMutedBrush);
+        AutomationProperties.SetName(tb, row.Doc.Name);
+
+        if (_currentFilters.Count > 0 && row.Match)
+        {
+            var ranges = row.Doc.GetMatchRanges(_currentFilters);
+            if (ranges.Count > 0)
+            {
+                var name = row.Doc.Name;
+                var pos = 0;
+                tb.Inlines ??= new InlineCollection();
+                foreach (var (start, length) in ranges)
+                {
+                    if (start > pos)
+                        tb.Inlines.Add(new Run(name[pos..start]));
+                    var hit = new Run(name.Substring(start, length)) { FontWeight = FontWeight.SemiBold };
+                    hit[!TextElement.BackgroundProperty] = AppTheme.Dyn(AppTheme.MatchHighlightBg);
+                    hit[!TextElement.ForegroundProperty] = AppTheme.Dyn(AppTheme.MatchHighlightFg);
+                    tb.Inlines.Add(hit);
+                    pos = start + length;
+                }
+                if (pos < name.Length)
+                    tb.Inlines.Add(new Run(name[pos..]));
+                return tb;
+            }
+        }
+
+        tb.Text = row.Doc.Name;
+        return tb;
     }
 
     private void Toggle(Row row)
     {
         if (_editor != null) return;
+        if (row.Doc is Folder { IsDirectoryLink: true } link)
+        {
+            ShellFile.Explore(link.FullPath);
+            SetStatus($"Opened linked folder: {link.Name}", StatusLevel.Info, autoClear: true);
+            return;
+        }
         if (!string.IsNullOrWhiteSpace(_filter.Text))
         {
             _filter.Text = "";
@@ -161,6 +692,17 @@ sealed partial class MainWindow : Window
         if (row.Expanded) _collapsed.Add(row.Doc.FullPath);
         else _collapsed.Remove(row.Doc.FullPath);
         RefreshTree(row.Doc.FullPath);
+        FocusTree();
+    }
+
+    private bool IsCut(Document doc) =>
+        _cutPath != null && string.Equals(doc.FullPath, _cutPath, StringComparison.OrdinalIgnoreCase);
+
+    private void FocusTree()
+    {
+        if (_tree.SelectedIndex >= 0 && _tree.ContainerFromIndex(_tree.SelectedIndex) is Control item && item.Focus())
+            return;
+        _tree.Focus();
     }
 
     // Flatten expanded paths into a single virtualized viewport, retaining unmatched ancestors.
@@ -169,8 +711,15 @@ sealed partial class MainWindow : Window
         if (_editor != null) return;
         select ??= _pendingSelection ?? Selected?.Doc.FullPath;
         var index = _tree.SelectedIndex;
-        var filters = (_filter.Text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var filterText = _filter.Text ?? "";
+        var filters = filterText.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var filterKey = string.Join('\u001F', filters);
         bool filtering = filters.Count > 0;
+        _currentFilters = filters;
+
+        if (_cutPath != null && RootFolder.FindPath(_cutPath) == null)
+            _cutPath = null;
+
         var rows = new List<Row>();
         var root = RootFolder.Root;
         if (filtering && _all.IsChecked != true)
@@ -178,7 +727,7 @@ sealed partial class MainWindow : Window
             var parent = RootFolder.FindPath(_beforeFilter ?? "")?.Parent ?? root;
             var ancestors = new Stack<Folder>();
             for (var f = parent; f != root && f != null; f = f.Parent) ancestors.Push(f);
-            foreach (var f in ancestors) rows.Add(new(f, rows.Count, true, false));
+            foreach (var f in ancestors) rows.Add(new(f, rows.Count, true, false, IsCut: IsCut(f)));
             var beforeChildren = rows.Count;
             AddChildren(parent, rows.Count, false);
             if (rows.Count == beforeChildren) rows.Clear();
@@ -190,10 +739,11 @@ sealed partial class MainWindow : Window
             foreach (var doc in folder.SubFolders.Concat(folder.Files))
             {
                 bool match = doc.MatchFilter(filters);
-                bool expanded = recursive && doc.IsFolder && (filtering || !_collapsed.Contains(doc.FullPath));
+                bool expanded = recursive && doc.IsFolder && doc is Folder { IsDirectoryLink: false }
+                    && (filtering || !_collapsed.Contains(doc.FullPath));
                 if (!match && !expanded) continue;
                 var start = rows.Count;
-                rows.Add(new(doc, depth, expanded, match));
+                rows.Add(new(doc, depth, expanded, match, HasAssets: doc.HasAssets, IsCut: IsCut(doc)));
                 if (expanded) AddChildren((Folder)doc, depth + 1, true);
                 if (!match && rows.Count == start + 1) rows.RemoveAt(start);
             }
@@ -202,7 +752,12 @@ sealed partial class MainWindow : Window
         var chosen = rows.FindIndex(r => string.Equals(r.Doc.FullPath, select, StringComparison.OrdinalIgnoreCase) && r.Match);
         if (chosen >= 0) _pendingSelection = null;
         else chosen = filtering ? rows.FindIndex(r => r.Match) : Math.Clamp(index, 0, Math.Max(0, rows.Count - 1));
-        var sameResults = rows.SequenceEqual(_rows);
+
+        var visualsChanged = filterKey != _lastFilterKey;
+        var sameResults = !visualsChanged && rows.SequenceEqual(_rows);
+        _lastFilterKey = filterKey;
+
+        var treeHadFocus = _tree.IsKeyboardFocusWithin;
         if (!sameResults)
         {
             _rows = rows;
@@ -210,12 +765,212 @@ sealed partial class MainWindow : Window
         }
         if (!sameResults || _tree.SelectedIndex != chosen)
             SelectRow(chosen);
+        if (treeHadFocus && (!sameResults || !_tree.IsKeyboardFocusWithin))
+            FocusTree();
+
+        UpdateFilterBadge(filtering, rows.Count(r => r.Match));
+        UpdateEmptyState(filtering);
+        UpdateToolbarState();
         UpdateStatus();
     }
 
-    private void UpdateStatus() => _status.Text = _hotkeyError ?? (Settings.NoteFolder.Length == 0
-        ? "Choose a notes folder in Settings."
-        : $"{_rows.Count(r => r.Match)} items    {Settings.NoteFolder}");
+    private void UpdateFilterBadge(bool filtering, int matchCount)
+    {
+        _matchCountBadge.IsVisible = filtering;
+        if (!filtering) return;
+        _matchCountText.Text = matchCount.ToString();
+        if (matchCount == 0)
+        {
+            _matchCountBadge[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.ErrorBg);
+            _matchCountText[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.ErrorFg);
+        }
+        else
+        {
+            _matchCountBadge[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.AccentSoftBg);
+            _matchCountText[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.AccentBrush);
+        }
+    }
+
+    private void UpdateEmptyState(bool filtering)
+    {
+        if (_rows.Count > 0 || IsEditingNode)
+        {
+            _emptyStatePanel.IsVisible = false;
+            return;
+        }
+
+        _emptyStatePanel.Children.Clear();
+        StreamGeometry iconGeom;
+        string title;
+        string subtitle;
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+
+        if (string.IsNullOrWhiteSpace(Settings.NoteFolder) || !Directory.Exists(Settings.NoteFolder))
+        {
+            iconGeom = Icons.FolderOpen;
+            title = string.IsNullOrWhiteSpace(Settings.NoteFolder)
+                ? "No notes folder configured"
+                : "Notes folder not found";
+            subtitle = "Choose a local folder in Settings to start browsing and searching your notes.";
+            var btn = new Button { Content = "Open Settings" };
+            btn.Classes.Add("primary");
+            btn.Click += (_, _) => OpenSettings();
+            actions.Children.Add(btn);
+        }
+        else if (filtering)
+        {
+            iconGeom = Icons.Search;
+            title = "No matching notes";
+            var query = _filter.Text?.Trim() ?? "";
+            subtitle = _all.IsChecked == true
+                ? $"No notes matched \"{query}\"."
+                : $"No notes matched \"{query}\" in the current folder.";
+            var clearBtn = new Button { Content = "Clear filter" };
+            clearBtn.Classes.Add("secondary");
+            clearBtn.Click += (_, _) => { _filter.Text = ""; FocusTree(); };
+            actions.Children.Add(clearBtn);
+            if (_all.IsChecked != true)
+            {
+                var allBtn = new Button { Content = "Search all" };
+                allBtn.Classes.Add("primary");
+                allBtn.Click += (_, _) => _all.IsChecked = true;
+                actions.Children.Add(allBtn);
+            }
+        }
+        else
+        {
+            iconGeom = Icons.NewFile;
+            title = "This folder is empty";
+            subtitle = "Create a new note or subfolder to organize your ideas.";
+            var newBtn = new Button { Content = "New note" };
+            newBtn.Classes.Add("primary");
+            newBtn.Click += (_, _) => Command(Key.N);
+            var folderBtn = new Button { Content = "New folder" };
+            folderBtn.Classes.Add("secondary");
+            folderBtn.Click += (_, _) => Command(Key.F7);
+            actions.Children.Add(newBtn);
+            actions.Children.Add(folderBtn);
+        }
+
+        var iconWrap = new Border
+        {
+            Width = 44,
+            Height = 44,
+            CornerRadius = new CornerRadius(22),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = Icons.Create(iconGeom, 20, AppTheme.TextSecondaryBrush),
+        };
+        iconWrap[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.SubtleSurfaceBg);
+
+        var titleBlock = new TextBlock
+        {
+            Text = title,
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+        };
+        titleBlock[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextPrimaryBrush);
+
+        var subBlock = new TextBlock
+        {
+            Text = subtitle,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+        };
+        subBlock[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextSecondaryBrush);
+
+        _emptyStatePanel.Children.Add(iconWrap);
+        _emptyStatePanel.Children.Add(titleBlock);
+        _emptyStatePanel.Children.Add(subBlock);
+        _emptyStatePanel.Children.Add(actions);
+        _emptyStatePanel.IsVisible = true;
+    }
+
+    private void UpdateStatus()
+    {
+        UpdateHotkeyBadge();
+        if (_transientStatus && _hotkeyError == null)
+            return;
+
+        if (_hotkeyError != null)
+        {
+            ApplyStatusVisual(_hotkeyError, StatusLevel.Warning);
+        }
+        else if (Settings.NoteFolder.Length == 0)
+        {
+            ApplyStatusVisual("Choose a notes folder in Settings.", StatusLevel.Info);
+        }
+        else
+        {
+            var count = _rows.Count(r => r.Match);
+            var summary = $"{count} {(count == 1 ? "item" : "items")}  ·  {Settings.NoteFolder}";
+            ApplyStatusVisual(summary, StatusLevel.Normal);
+        }
+    }
+
+    private void ApplyStatusVisual(string text, StatusLevel level)
+    {
+        _status.Text = text;
+        ToolTip.SetTip(_status, text);
+
+        var (icon, fgKey) = level switch
+        {
+            StatusLevel.Info => (Icons.Info, AppTheme.InfoFg),
+            StatusLevel.Success => (Icons.Success, AppTheme.SuccessFg),
+            StatusLevel.Warning => (Icons.Warning, AppTheme.WarningFg),
+            StatusLevel.Error => (Icons.Error, AppTheme.ErrorFg),
+            _ => (null, AppTheme.TextSecondaryBrush),
+        };
+
+        _status[!TextBlock.ForegroundProperty] = AppTheme.Dyn(fgKey);
+        if (icon != null)
+        {
+            _statusIcon.Data = icon;
+            _statusIcon[!PathIcon.ForegroundProperty] = AppTheme.Dyn(fgKey);
+            _statusIcon.IsVisible = true;
+        }
+        else
+        {
+            _statusIcon.IsVisible = false;
+        }
+    }
+
+    private void UpdateHotkeyBadge()
+    {
+        var hasError = _hotkeyError != null;
+        _hotkeyBadge.Classes.Set("warning", hasError);
+
+        var display = hasError
+            ? "Hotkey conflict"
+            : string.IsNullOrWhiteSpace(Settings.WakeUpKey) ? "No shortcut" : Settings.WakeUpKey;
+        var badgeIcon = Icons.Create(hasError ? Icons.Warning : Icons.Keyboard, 11);
+        var badgeText = new TextBlock
+        {
+            Text = display,
+            FontSize = 11,
+            FontWeight = hasError ? FontWeight.SemiBold : FontWeight.Normal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _hotkeyBadge.Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { badgeIcon, badgeText },
+        };
+        ToolTip.SetTip(_hotkeyBadge, hasError
+            ? $"{_hotkeyError} — click to configure in Settings"
+            : $"Global shortcut: {display} (click to configure)");
+    }
 
     private void SelectRow(int index)
     {
@@ -240,10 +995,10 @@ sealed partial class MainWindow : Window
         var shortcut = e.KeyModifiers switch
         {
             KeyModifiers.Control | KeyModifiers.Alt => key == Key.S,
-            KeyModifiers.Control => key is Key.N or Key.R || tree && key is Key.C or Key.X or Key.V,
+            KeyModifiers.Control => key is Key.N or Key.R or Key.F or Key.L || tree && key is Key.C or Key.X or Key.V,
             KeyModifiers.None => key is Key.Enter or Key.Escape or Key.Up or Key.Down
                 or Key.PageUp or Key.PageDown or Key.F2 or Key.F5 or Key.F7
-                || tree && key is Key.Delete or Key.Back or Key.Left or Key.Right,
+                || tree && key is Key.Delete or Key.Back or Key.Left or Key.Right or Key.Home or Key.End,
             _ => false,
         };
         if (!shortcut) return;
@@ -260,57 +1015,105 @@ sealed partial class MainWindow : Window
         {
             switch (key)
             {
+                case Key.F or Key.L:
+                    _filter.Focus();
+                    _filter.SelectAll();
+                    break;
                 case Key.S: OpenSettings(); break;
-                case Key.R or Key.F5: RootFolder.Refresh(); break;
+                case Key.R or Key.F5:
+                    RootFolder.Refresh();
+                    SetStatus("Refreshed note tree", StatusLevel.Info, autoClear: true);
+                    break;
                 case Key.Back:
                     if (_filter.Text is { Length: > 0 } text) _filter.Text = text[..^1];
                     break;
                 case Key.Escape:
                     if (string.IsNullOrEmpty(_filter.Text)) Hide();
-                    else { _filter.Text = ""; _tree.Focus(); }
+                    else { _filter.Text = ""; FocusTree(); }
+                    break;
+                case Key.Home:
+                    var first = _rows.FindIndex(r => r.Match);
+                    SelectRow(first >= 0 ? first : 0);
+                    FocusTree();
+                    break;
+                case Key.End:
+                    var last = _rows.FindLastIndex(r => r.Match);
+                    SelectRow(last >= 0 ? last : _rows.Count - 1);
+                    FocusTree();
                     break;
                 case Key.Up or Key.Down or Key.PageUp or Key.PageDown:
                     var direction = key is Key.Up or Key.PageUp ? -1 : 1;
-                    var step = key is Key.PageUp or Key.PageDown ? Math.Max(1, (int)(_tree.Bounds.Height / 36)) : 1;
+                    var step = key is Key.PageUp or Key.PageDown ? Math.Max(1, (int)(_tree.Bounds.Height / RowHeight)) : 1;
                     if (!NavigateMatches(direction, step))
                         SelectRow(Math.Clamp(_tree.SelectedIndex + direction * step, 0, Math.Max(0, _rows.Count - 1)));
-                    _tree.Focus();
+                    FocusTree();
                     break;
                 case Key.Left when row != null:
                     if (row.Expanded) Toggle(row);
-                    else SelectRow(_rows.FindIndex(r => r.Doc == doc!.Parent));
+                    else { SelectRow(_rows.FindIndex(r => r.Doc == doc!.Parent)); FocusTree(); }
                     break;
-                case Key.Right when row != null && doc is Folder:
-                    if (!row.Expanded) Toggle(row);
-                    else SelectRow(_rows.FindIndex(r => r.Doc.Parent == doc));
+                case Key.Right when row != null && doc is Folder rightFolder:
+                    if (rightFolder.IsDirectoryLink)
+                    {
+                        ShellFile.Explore(rightFolder.FullPath);
+                        SetStatus($"Opened linked folder: {rightFolder.Name}", StatusLevel.Info, autoClear: true);
+                    }
+                    else if (!row.Expanded) Toggle(row);
+                    else { SelectRow(_rows.FindIndex(r => r.Doc.Parent == doc)); FocusTree(); }
                     break;
                 case Key.Enter when doc is Folder folder:
+                    if (folder.IsDirectoryLink)
+                    {
+                        ShellFile.Explore(folder.FullPath);
+                        SetStatus($"Opened linked folder: {folder.Name}", StatusLevel.Info, autoClear: true);
+                        break;
+                    }
                     for (var f = folder; f != null; f = f.Parent) _collapsed.Remove(f.FullPath);
                     _filter.Text = "";
                     RefreshTree(folder.SubFolders.FirstOrDefault()?.FullPath ?? folder.Files.FirstOrDefault()?.FullPath ?? folder.FullPath);
-                    _tree.Focus();
+                    FocusTree();
                     break;
                 case Key.Enter: doc?.OpenFile(); break;
                 case Key.N or Key.F7 or Key.F2: BeginEdit(key); break;
                 case Key.E when doc != null: ShellFile.Explore(doc.FullPath); break;
-                case Key.C: doc?.CopyToClipboard(); break;
-                case Key.X: doc?.CutToClipboard(); break;
+                case Key.C when doc != null:
+                    doc.CopyToClipboard();
+                    if (_cutPath != null)
+                    {
+                        _cutPath = null;
+                        RefreshTree(doc.FullPath);
+                    }
+                    SetStatus($"Copied {doc.Name}", StatusLevel.Success, autoClear: true);
+                    break;
+                case Key.X when doc != null:
+                    doc.CutToClipboard();
+                    _cutPath = doc.FullPath;
+                    RefreshTree(doc.FullPath);
+                    SetStatus($"Cut {doc.Name}", StatusLevel.Info, autoClear: true);
+                    break;
                 case Key.V when Directory.Exists(RootFolder.Root.FullPath):
+                    var hadCut = _cutPath != null;
+                    _cutPath = null;
                     (doc ?? RootFolder.Root).PasteFromClipboard();
+                    if (hadCut) RefreshTree();
                     break;
                 case Key.Delete when doc != null:
-                    if (await Dialog.Ask(this, $"Move {doc.Name} to the Recycle Bin?", "Delete") == true)
+                    if (await Dialog.Ask(this, $"Move \"{doc.Name}\" to the Recycle Bin?", "Delete", "Cancel",
+                        title: "Move to Recycle Bin", kind: DialogKind.Danger) == true)
                     {
                         var current = _tree.SelectedIndex;
                         _pendingSelection = current + 1 < _rows.Count ? _rows[current + 1].Doc.FullPath
                             : current > 0 ? _rows[current - 1].Doc.FullPath : null;
-                        if (!doc.DeleteInFileSystem())
+                        if (doc.DeleteInFileSystem())
+                            SetStatus($"Moved {doc.Name} to Recycle Bin", StatusLevel.Info, autoClear: true);
+                        else
                             _pendingSelection = null;
                     }
+                    FocusTree();
                     break;
             }
         }
-        catch (Exception ex) { _status.Text = ex.Message; }
+        catch (Exception ex) { SetStatus(ex.Message, StatusLevel.Error); }
     }
 
     private bool NavigateMatches(int direction, int count)
@@ -346,22 +1149,54 @@ sealed partial class MainWindow : Window
         var index = _creating ? _rows.FindIndex(r => r.Doc == parent) + 1 : _tree.SelectedIndex;
         if (index < 0) return;
         var depth = _creating ? index == 0 ? 0 : _rows[index - 1].Depth + 1 : _rows[index].Depth;
-        _editor = new TextBox { Name = "inlineEditor", Width = 250, Text = _editing.Name };
+
+        _editor = new TextBox
+        {
+            Name = "inlineEditor",
+            Text = _editing.Name,
+            PlaceholderText = _creating ? (_editing.IsFolder ? "Folder name" : "Note name (e.g. note.md)") : "New name",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            MinHeight = 24,
+            Height = 26,
+            Padding = new Thickness(6, 2),
+            FontSize = 13,
+            CornerRadius = new CornerRadius(5),
+        };
+        _editor.TextChanged += (_, _) => _editor?.Classes.Remove("input-error");
         _editor.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() =>
         {
-            _editor?.Focus();
-            _editor?.SelectAll();
+            if (_editor == null) return;
+            _editor.Focus();
+            if (!_creating && _editing is { IsFile: true } editingFile)
+            {
+                var ext = Path.GetExtension(editingFile.Name);
+                var stemLength = ext.Length > 0 && editingFile.Name.Length > ext.Length
+                    ? editingFile.Name.Length - ext.Length
+                    : editingFile.Name.Length;
+                _editor.CaretIndex = stemLength;
+                _editor.SelectionStart = 0;
+                _editor.SelectionEnd = stemLength;
+            }
+            else
+            {
+                _editor.SelectAll();
+            }
         });
         _editor.LostFocus += (_, _) => Dispatcher.UIThread.Post(() =>
         {
             if (_editor is { IsKeyboardFocusWithin: false }) FinishEdit(false);
         });
-        var replacement = new Row(_editing, depth, false, true, true);
+
+        var replacement = new Row(_editing, depth, false, true, true, HasAssets: _editing.HasAssets, IsCut: IsCut(_editing));
         _rows = [.. _rows];
         if (_creating) _rows.Insert(index, replacement);
         else _rows[index] = replacement;
+        _emptyStatePanel.IsVisible = false;
         _tree.ItemsSource = _rows.ToArray();
         SelectRow(index);
+        UpdateToolbarState();
     }
 
     private void FinishEdit(bool save)
@@ -373,7 +1208,7 @@ sealed partial class MainWindow : Window
             try
             {
                 if (!Document.IsValidName(name))
-                    throw new IOException("Enter a single file or folder name.");
+                    throw new IOException("Enter a single valid file or folder name.");
                 var path = Path.Combine(doc.Parent!.FullPath, name);
                 if (!_creating)
                 {
@@ -391,12 +1226,17 @@ sealed partial class MainWindow : Window
                 _pendingSelection = path;
                 RootFolder.Refresh();
             }
-            catch (Exception ex) { _status.Text = ex.Message; return; }
+            catch (Exception ex)
+            {
+                _editor?.Classes.Add("input-error");
+                SetStatus(ex.Message, StatusLevel.Error);
+                return;
+            }
         }
         _editor = null;
         _editing = null;
         RefreshTree();
-        _tree.Focus();
+        FocusTree();
     }
 
     public async void OpenSettings()
@@ -404,7 +1244,7 @@ sealed partial class MainWindow : Window
         if (SettingsDialog != null) { SettingsDialog.Activate(); return; }
         SettingsDialog = new SettingsWindow(this);
         try { await SettingsDialog.ShowDialog(this); }
-        finally { SettingsDialog = null; _tree.Focus(); }
+        finally { SettingsDialog = null; UpdateStatus(); FocusTree(); }
     }
 
     public void ShowApp()
@@ -413,7 +1253,10 @@ sealed partial class MainWindow : Window
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         EnsureVisible();
         Activate();
-        SettingsDialog?.Activate();
+        if (SettingsDialog != null)
+            SettingsDialog.Activate();
+        else if (_editor == null && !_filter.IsKeyboardFocusWithin)
+            FocusTree();
     }
 
     private void EnsureVisible()

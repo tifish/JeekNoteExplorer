@@ -82,9 +82,9 @@ static class RootFolder
         {
             if (sender != _watcher)
                 return;
-            if (oldPath != null && !IsIgnored(Path.GetFileName(oldPath)))
+            if (oldPath != null && ShouldTrack(Path.GetFileName(oldPath)))
                 PendingPaths.Add(oldPath);
-            if (!IsIgnored(Path.GetFileName(fullPath)))
+            if (ShouldTrack(Path.GetFileName(fullPath)))
                 PendingPaths.Add(fullPath);
             if (PendingPaths.Count > 0)
                 RefreshTimer.Start();
@@ -151,6 +151,13 @@ static class RootFolder
             return;
         }
 
+        var assetDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            if (entry is DirectoryInfo && IsAssetsDir(entry.Name))
+                assetDirs.Add(entry.Name);
+        }
+
         if (changedNames != null)
         {
             folder.SubFolders.RemoveAll(d => changedNames.Contains(d.Name));
@@ -174,14 +181,29 @@ static class RootFolder
             }
             else
             {
-                folder.Files.Add(new Document { Name = entry.Name, FullPath = entry.FullName, Parent = folder });
+                folder.Files.Add(new Document
+                {
+                    Name = entry.Name, FullPath = entry.FullName, Parent = folder,
+                    HasAssets = assetDirs.Contains(Path.ChangeExtension(entry.Name, ".assets")),
+                });
             }
+        }
+        if (changedNames != null)
+        {
+            foreach (var file in folder.Files)
+                file.HasAssets = assetDirs.Contains(Path.ChangeExtension(file.Name, ".assets"));
         }
         folder.SortSubFolders();
         folder.SortFiles();
     }
 
+    private static bool IsAssetsDir(string name) =>
+        name.EndsWith(".assets", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldTrack(string name) =>
+        !IsIgnored(name) || IsAssetsDir(name);
+
     private static bool IsIgnored(string name) =>
-        name.StartsWith('.') || name.EndsWith(".assets", StringComparison.OrdinalIgnoreCase)
+        name.StartsWith('.') || IsAssetsDir(name)
         || name.EndsWith("_files", StringComparison.OrdinalIgnoreCase);
 }

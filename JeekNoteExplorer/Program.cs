@@ -27,7 +27,11 @@ sealed class Program : Application
                  && File.Exists(Path.Combine(target, relative)));
     }
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        Styles.Add(new FluentTheme());
+        AppTheme.Register(this);
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {
