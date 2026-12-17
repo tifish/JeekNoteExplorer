@@ -84,19 +84,26 @@ sealed partial class MainWindow
 
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMinutes(1) };
     private DateTime _lastCheck = DateTime.UtcNow;
-    private bool _checking;
+    private Task _updateCheck = Task.CompletedTask;
+    private bool _manualCheck;
     private static readonly string Local = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JeekNoteExplorer");
     private static readonly string Stage = Path.Combine(Local, "Update");
     private static readonly string Pending = Path.Combine(Stage, "pending.txt");
-    private readonly AppUpdateClient _updates = new(new UpdateOptions
+    private static readonly IReadOnlyList<UpdateSource> Sources = UpdateSources.ForGitHubAndCnb(
+        "tifish/JeekNoteExplorer", "tifish-dev/JeekNoteExplorer", "latest", "latest.json", "JeekNoteExplorer-win-x64.zip");
+    private readonly AppUpdateClient _updates = CreateUpdateClient(Sources, Stage, Path.Combine(Local, "update-source.json"));
+
+    private static AppUpdateClient CreateUpdateClient(IReadOnlyList<UpdateSource> sources, string stage,
+        string? cachePath = null) => new(new UpdateOptions
     {
-        Sources = UpdateSources.ForGitHubAndCnb("tifish/JeekNoteExplorer", "tifish-dev/JeekNoteExplorer",
-            "latest", "latest.json", "JeekNoteExplorer-win-x64.zip"),
+        Sources = sources,
         AppExeName = "JeekNoteExplorer.exe",
-        StagingRoot = Stage,
-        PreferredSourceCachePath = Path.Combine(Local, "update-source.json"),
+        StagingRoot = stage,
+        PreferredSourceCachePath = cachePath,
         UserAgent = $"JeekNoteExplorer/{UpdateVersion.ReadEntryAssemblyMajor()}",
+        ManifestTimeout = TimeSpan.FromSeconds(8),
+        ManifestRetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)],
 #if DEBUG
         Disabled = true,
 #endif
@@ -115,24 +122,32 @@ sealed partial class MainWindow
         _timer.Tick += (_, _) =>
         {
             if (Settings.UpdateHours > 0 && (DateTime.UtcNow - _lastCheck).TotalHours >= Settings.UpdateHours)
-                CheckUpdates(false);
+                _ = CheckUpdatesAsync(false);
         };
         _timer.Start();
-        if (Settings.CheckAtStartup) CheckUpdates(false);
+        if (Settings.CheckAtStartup) _ = CheckUpdatesAsync(false);
     }
 
-    public async void CheckUpdates(bool manual) => await CheckUpdatesAsync(manual);
-
-    internal async Task CheckUpdatesAsync(bool manual)
+    internal Task CheckUpdatesAsync(bool manual)
     {
-        if (_checking) return;
-        _checking = true;
+        // A manual check during startup should wait for the same request and show its result.
+        if (!_updateCheck.IsCompleted)
+        {
+            _manualCheck |= manual;
+            return _updateCheck;
+        }
+        _manualCheck = manual;
+        return _updateCheck = RunUpdateCheckAsync();
+    }
+
+    private async Task RunUpdateCheckAsync()
+    {
         _lastCheck = DateTime.UtcNow;
         try
         {
             if (_updates.IsDevVersion)
             {
-                if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this,
+                if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this,
                     "Updates are disabled for development builds.", "OK", null,
                     title: "Updates", kind: DialogKind.Info);
                 return;
@@ -140,7 +155,7 @@ sealed partial class MainWindow
             var check = await _updates.CheckAsync();
             if (check == null)
             {
-                if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this,
+                if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this,
                     "Jeek Note is up to date.", "OK", null,
                     title: "Up to Date", kind: DialogKind.Info);
                 return;
@@ -158,33 +173,70 @@ sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            var reason = ex is HttpRequestException ? ex.Message : ex.GetType().Name;
+            Log.ZLogWarning($"Update check failed: {reason}");
             SetStatus(ex.Message, StatusLevel.Error);
-            if (manual) await Dialog.Ask(SettingsDialog ?? (Window)this, ex.Message, "OK", null,
+            if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this, ex.Message, "OK", null,
                 title: "Update Failed", kind: DialogKind.Warning);
         }
-        finally { _checking = false; }
     }
 
     private async Task<string> PrepareUpdate(UpdateCheckResult check)
     {
         var release = check.Manifest;
-        if (release.Sha256 is not { Length: 64 } hash || release.FileName != "JeekNoteExplorer-win-x64.zip")
-            throw new InvalidDataException("Invalid update manifest.");
+        ValidateManifest(release);
 
         // Reuse a deferred package only while its release and staged files are unchanged.
         var directory = Path.Combine(Stage, "new");
         var exe = Path.Combine(directory, "JeekNoteExplorer.exe");
-        var identity = $"{release.Version}\n{hash}\n";
+        var identity = $"{release.Version}\n{release.Sha256}\n";
         if (File.Exists(Pending) && File.Exists(exe) &&
             await File.ReadAllTextAsync(Pending) == identity + await Fingerprint(directory))
             return exe;
 
-        await _updates.DownloadAndStageAsync(check);
-        if (!File.Exists(exe) || !File.Exists(Path.Combine(directory, "JeekNoteExplorerMcp.exe")))
-            throw new InvalidDataException("Incomplete update package.");
+        await StagePackage(_updates, check, directory);
         await File.WriteAllTextAsync(Pending, identity + await Fingerprint(directory));
         return exe;
     }
+
+    private static void ValidateManifest(ReleaseManifest release)
+    {
+        if (release.Sha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit)
+            || release.FileName != "JeekNoteExplorer-win-x64.zip")
+            throw new InvalidDataException("Invalid update manifest.");
+    }
+
+    private static async Task<string> StagePackage(AppUpdateClient client, UpdateCheckResult check, string directory)
+    {
+        var (_, source) = await client.DownloadAndStageAsync(check);
+        if (!File.Exists(Path.Combine(directory, "JeekNoteExplorer.exe")) ||
+            !File.Exists(Path.Combine(directory, "JeekNoteExplorerMcp.exe")))
+            throw new InvalidDataException("Incomplete update package.");
+        return source.Name;
+    }
+
+#if DEBUG
+    internal static async Task<string> ProbeUpdates(string? source, bool download)
+    {
+        var sources = Sources.Where(s => source == null || s.Name.Equals(source, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (sources.Length == 0) throw new ArgumentException("Expected CNB or GitHub.");
+        var stage = Directory.CreateTempSubdirectory("JeekNote-update-").FullName;
+        try
+        {
+            var client = CreateUpdateClient(sources, stage);
+            var (manifest, winner) = await client.FetchManifestAsync();
+            ValidateManifest(manifest);
+            var result = $"{winner.Name} v{manifest.Version}";
+            if (!download) return result;
+            var packageSource = await StagePackage(client, new(manifest, winner, sources), Path.Combine(stage, "new"));
+            return $"{result}, verified and staged from {packageSource}";
+        }
+        finally
+        {
+            if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
+        }
+    }
+#endif
 
     private static async Task<string> Fingerprint(string directory)
     {

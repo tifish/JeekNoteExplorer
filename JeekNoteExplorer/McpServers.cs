@@ -153,6 +153,8 @@ internal static partial class McpServers
             return McpHost.ToolText("exiting");
         }));
         host.AddTool("probe_file_drop", async _ => McpHost.ToolText(await OnUi(ProbeFileDrop)));
+        host.AddTool("probe_updates", async args => McpHost.ToolText(await MainWindow.ProbeUpdates(
+            args["source"]?.GetValue<string>(), args["download"]?.GetValue<bool>() ?? false)));
         host.AddTool("get_input_state", async _ => McpHost.ToolText((await OnUi(() => BuildInputState(window))).ToJsonString()));
         host.AddTool("dispatch_input", async args => McpHost.ToolText((await DispatchInputAsync(window, args)).ToJsonString()));
         host.AddTool("screenshot", async _ => await OnUi(() =>

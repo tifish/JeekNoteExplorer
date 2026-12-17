@@ -37,6 +37,12 @@ public static class DebugMcpContract
             }, ["path"]),
         Tool("exit_app", "Request graceful application shutdown to test close/exit persistence.", new()),
         Tool("probe_file_drop", "Test file, folder and note/asset copy and cut, including conflicts and shared assets, with temporary files.", new()),
+        Tool("probe_updates", "Check release metadata and optionally verify the package in a temporary directory without installing.",
+            new()
+            {
+                ["source"] = Prop("string", "CNB or GitHub. Omit to use both sources with automatic fallback."),
+                ["download"] = Prop("boolean", "Download, verify and extract the package (default false)."),
+            }),
         Tool("get_input_state", "Inspect focus, search filter, IME composition/preedit state, and Win32 IMM32 context on the main window.", new()),
         Tool("dispatch_input", "Drive focus, Win32 IME open state, IME composition/commit, text input, or key events on the main window for testing.",
             new()
