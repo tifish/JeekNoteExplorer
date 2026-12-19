@@ -162,11 +162,18 @@ sealed partial class MainWindow
                 return;
             }
             var exe = await PrepareUpdate(check);
-            ShowApp();
-            if (await Dialog.Ask(SettingsDialog ?? (Window)this,
-                Localizer.Get(LocKeys.UpdatesAvailableMessage, check.Manifest.DisplayVersion),
-                Localizer.Get(LocKeys.UpdatesRestart), Localizer.Get(LocKeys.UpdatesLater),
-                title: Localizer.Get(LocKeys.UpdatesAvailableTitle), kind: DialogKind.Info) != true) return;
+            if (!_manualCheck && Settings.AutoUpdate)
+            {
+                if (SettingsDialog != null) return;
+            }
+            else
+            {
+                ShowApp();
+                if (await Dialog.Ask(SettingsDialog ?? (Window)this,
+                    Localizer.Get(LocKeys.UpdatesAvailableMessage, check.Manifest.DisplayVersion),
+                    Localizer.Get(LocKeys.UpdatesRestart), Localizer.Get(LocKeys.UpdatesLater),
+                    title: Localizer.Get(LocKeys.UpdatesAvailableTitle), kind: DialogKind.Info) != true) return;
+            }
             SyncSelectedNotePathToSettings();
             AppSettings.Save();
             _updates.LaunchApplyUpdate(exe, AppContext.BaseDirectory);

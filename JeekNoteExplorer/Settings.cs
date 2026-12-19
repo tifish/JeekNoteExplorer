@@ -29,6 +29,7 @@ class MachineSettings
 class RoamingSettings
 {
     public bool CheckAtStartup { get; set; } = true;
+    public bool AutoUpdate { get; set; } = true;
     public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
     public string Language { get; set; } = "";
@@ -69,6 +70,7 @@ class AppSettings
     public string SelectedNotePath { get; set; } = "";
 
     public bool CheckAtStartup { get; set; } = true;
+    public bool AutoUpdate { get; set; } = true;
     public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
     public string Language { get; set; } = "";
@@ -323,6 +325,7 @@ class AppSettings
             WakeUpKey = roaming.WakeUpKey,
             UpdateHours = roaming.UpdateHours,
             CheckAtStartup = roaming.CheckAtStartup,
+            AutoUpdate = roaming.AutoUpdate,
             Language = roaming.Language,
         };
         // Raw write: applying the note folder (RootFolder refresh) is the caller's call.
@@ -343,6 +346,7 @@ class AppSettings
         WakeUpKey = settings.WakeUpKey,
         UpdateHours = settings.UpdateHours,
         CheckAtStartup = settings.CheckAtStartup,
+        AutoUpdate = settings.AutoUpdate,
         Language = settings.Language,
     };
 
@@ -378,6 +382,7 @@ class AppSettings
         Settings.WakeUpKey = roaming.WakeUpKey;
         Settings.UpdateHours = roaming.UpdateHours;
         Settings.CheckAtStartup = roaming.CheckAtStartup;
+        Settings.AutoUpdate = roaming.AutoUpdate;
         Settings.Language = roaming.Language;
 
         if (Settings.WakeUpKey != oldWakeUpKey)

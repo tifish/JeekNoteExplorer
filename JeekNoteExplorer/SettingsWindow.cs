@@ -67,6 +67,11 @@ sealed class SettingsWindow : Window
     {
         IsChecked = Settings.CheckAtStartup,
     };
+    private readonly CheckBox _autoUpdate = new()
+    {
+        Name = "autoUpdateCheckBox",
+        IsChecked = Settings.AutoUpdate,
+    };
     private readonly ComboBox _period = new()
     {
         HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -289,6 +294,7 @@ sealed class SettingsWindow : Window
         var updatesCard = MakeCardWithTrailing(
             Icons.Update, out _updatesCardTitle, versionPill,
             _updates,
+            _autoUpdate,
             scheduleGrid);
 
         // Error banner (hidden when empty)
@@ -421,6 +427,7 @@ sealed class SettingsWindow : Window
 
             _updatesCardTitle.Text = Localizer.Get(LocKeys.CardUpdatesAbout);
             _updates.Content = Localizer.Get(LocKeys.CheckAtStartup);
+            _autoUpdate.Content = Localizer.Get(LocKeys.AutoUpdateInBackground);
             _periodLabel.Text = Localizer.Get(LocKeys.AutoCheckIntervalLabel);
             _period.ItemsSource = new[]
             {
@@ -653,6 +660,7 @@ sealed class SettingsWindow : Window
             AppSettings.ApplyLanguage(Settings.Language);
             Settings.UpdateHours = Intervals[_period.SelectedIndex];
             Settings.CheckAtStartup = _updates.IsChecked == true;
+            Settings.AutoUpdate = _autoUpdate.IsChecked == true;
             if (Settings.StartWithSystem != (_startup.IsChecked == true))
                 Settings.StartWithSystem = _startup.IsChecked == true;
             if (!AppSettings.Save())

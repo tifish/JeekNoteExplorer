@@ -97,6 +97,7 @@ OpenConfigDirTooltip	Open configuration folder in Explorer	在资源管理器中
 ActiveConfigDirCaption	Active configuration directory	当前配置目录
 CardUpdatesAbout	Updates & About	更新与关于
 CheckAtStartup	Check at startup	启动时检查更新
+AutoUpdateInBackground	Auto-install updates in background	后台自动更新（无需确认）
 AutoCheckIntervalLabel	Automatic check interval	自动检查间隔
 IntervalNever	Never	从不
 Interval6Hours	Every 6 hours	每 6 小时
