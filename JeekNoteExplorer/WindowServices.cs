@@ -7,6 +7,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.Win32.Input;
+using Jeek.Avalonia.Localization;
 using JeekTools;
 using JeekTools.Update;
 using Microsoft.Extensions.Logging;
@@ -36,7 +37,7 @@ sealed partial class MainWindow
             if (_hotkeyId != 0 && _hwnd != 0) UnregisterHotKey(_hwnd, _hotkeyId);
             _hotkeyId = 0;
             _registeredHotkey = null;
-            _hotkeyError = null;
+            _hotkeyErrorKey = null;
             UpdateStatus();
             return true;
         }
@@ -44,14 +45,14 @@ sealed partial class MainWindow
         var name = hotkey.ToString();
         if (_hotkeyId != 0 && _registeredHotkey == name)
         {
-            _hotkeyError = null;
+            _hotkeyErrorKey = null;
             UpdateStatus();
             return true;
         }
         var key = (uint)KeyInterop.VirtualKeyFromKey(hotkey.KeyCode);
         if (hotkey.KeyCode == Key.None || key == 0)
         {
-            _hotkeyError = $"Shortcut unavailable: {text}";
+            _hotkeyErrorKey = text;
             UpdateStatus();
             return false;
         }
@@ -60,12 +61,12 @@ sealed partial class MainWindow
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error());
             Log.ZLogWarning(error, $"Could not register hotkey {name}");
-            _hotkeyError = $"Shortcut unavailable: {name}";
+            _hotkeyErrorKey = name;
             UpdateStatus();
             return false;
         }
         if (_hotkeyId != 0) UnregisterHotKey(_hwnd, _hotkeyId);
-        _hotkeyError = null;
+        _hotkeyErrorKey = null;
         _hotkeyId = id;
         _registeredHotkey = name;
         UpdateStatus();
@@ -148,23 +149,24 @@ sealed partial class MainWindow
             if (_updates.IsDevVersion)
             {
                 if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this,
-                    "Updates are disabled for development builds.", "OK", null,
-                    title: "Updates", kind: DialogKind.Info);
+                    Localizer.Get(LocKeys.UpdatesDevDisabled), Localizer.Get(LocKeys.Ok), null,
+                    title: Localizer.Get(LocKeys.UpdatesDialogTitle), kind: DialogKind.Info);
                 return;
             }
             var check = await _updates.CheckAsync();
             if (check == null)
             {
                 if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this,
-                    "Jeek Note is up to date.", "OK", null,
-                    title: "Up to Date", kind: DialogKind.Info);
+                    Localizer.Get(LocKeys.UpdatesUpToDateMessage), Localizer.Get(LocKeys.Ok), null,
+                    title: Localizer.Get(LocKeys.UpdatesUpToDateTitle), kind: DialogKind.Info);
                 return;
             }
             var exe = await PrepareUpdate(check);
             ShowApp();
             if (await Dialog.Ask(SettingsDialog ?? (Window)this,
-                $"Install {check.Manifest.DisplayVersion} and restart Jeek Note?", "Restart", "Later",
-                title: "Update Available", kind: DialogKind.Info) != true) return;
+                Localizer.Get(LocKeys.UpdatesAvailableMessage, check.Manifest.DisplayVersion),
+                Localizer.Get(LocKeys.UpdatesRestart), Localizer.Get(LocKeys.UpdatesLater),
+                title: Localizer.Get(LocKeys.UpdatesAvailableTitle), kind: DialogKind.Info) != true) return;
             SyncSelectedNotePathToSettings();
             AppSettings.Save();
             _updates.LaunchApplyUpdate(exe, AppContext.BaseDirectory);
@@ -176,8 +178,8 @@ sealed partial class MainWindow
             var reason = ex is HttpRequestException ? ex.Message : ex.GetType().Name;
             Log.ZLogWarning($"Update check failed: {reason}");
             SetStatus(ex.Message, StatusLevel.Error);
-            if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this, ex.Message, "OK", null,
-                title: "Update Failed", kind: DialogKind.Warning);
+            if (_manualCheck) await Dialog.Ask(SettingsDialog ?? (Window)this, ex.Message, Localizer.Get(LocKeys.Ok), null,
+                title: Localizer.Get(LocKeys.UpdatesFailedTitle), kind: DialogKind.Warning);
         }
     }
 
@@ -203,7 +205,7 @@ sealed partial class MainWindow
     {
         if (release.Sha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit)
             || release.FileName != "JeekNoteExplorer-win-x64.zip")
-            throw new InvalidDataException("Invalid update manifest.");
+            throw new InvalidDataException(Localizer.Get(LocKeys.ErrorInvalidUpdateManifest));
     }
 
     private static async Task<string> StagePackage(AppUpdateClient client, UpdateCheckResult check, string directory)
@@ -211,7 +213,7 @@ sealed partial class MainWindow
         var (_, source) = await client.DownloadAndStageAsync(check);
         if (!File.Exists(Path.Combine(directory, "JeekNoteExplorer.exe")) ||
             !File.Exists(Path.Combine(directory, "JeekNoteExplorerMcp.exe")))
-            throw new InvalidDataException("Incomplete update package.");
+            throw new InvalidDataException(Localizer.Get(LocKeys.ErrorIncompleteUpdatePackage));
         return source.Name;
     }
 
@@ -252,6 +254,7 @@ sealed partial class MainWindow
 
     public void Stop()
     {
+        Localizer.LanguageChanged -= OnLanguageChanged;
         _timer.Stop();
         if (_hotkeyId != 0 && _hwnd != 0) UnregisterHotKey(_hwnd, _hotkeyId);
         _hotkeyId = 0;

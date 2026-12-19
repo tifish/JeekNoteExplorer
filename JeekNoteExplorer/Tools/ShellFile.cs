@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Jeek.Avalonia.Localization;
 using JeekTools;
 using Microsoft.Extensions.Logging;
 using ZLogger;
@@ -144,7 +145,7 @@ internal static unsafe partial class ShellFile
                 {
                     if (data.NotePair is not [0 or 1, ..] || data.Files.Length != 2
                         || !string.Equals(data.Files[1], Path.ChangeExtension(file, ".assets"), StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("The clipboard does not contain a complete note and assets pair.");
+                        throw new IOException(Localizer.Get(LocKeys.ErrorIncompleteClipboardPair));
                     NoteFileTransfer.Paste(file, destinationPath, data.NotePair[0] == 1);
                     return;
                 }
@@ -175,7 +176,7 @@ internal static unsafe partial class ShellFile
         destinationPath = Path.GetFullPath(destinationPath);
         var dest = Path.Combine(destinationPath, Path.GetFileName(source));
         if (Path.Exists(dest))
-            throw new IOException($"The destination already exists: {dest}");
+            throw new IOException(Localizer.Get(LocKeys.ErrorDestAlreadyExists, dest));
         Operate(cut ? FO_MOVE : FO_COPY, [source], destinationPath, suppressUi);
     }
 
@@ -209,7 +210,7 @@ internal static unsafe partial class ShellFile
             };
             int error = SHFileOperationW(&request);
             if (request.Aborted != 0) return false;
-            if (error != 0) throw new IOException($"Shell operation failed (0x{error:X}).");
+            if (error != 0) throw new IOException(Localizer.Get(LocKeys.ErrorShellOperationFailed, error));
             return true;
         }
     }

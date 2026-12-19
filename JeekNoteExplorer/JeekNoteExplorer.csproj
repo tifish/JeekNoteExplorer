@@ -19,9 +19,12 @@
     <AvaloniaResource Include="Resources\App.ico" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="Jeek.Avalonia.Localization" Version="12.3.0" />
     <PackageReference Include="NPinyin.Core" Version="3.0.0" />
     <ProjectReference Include="..\JeekTools.NET\JeekTools.csproj" />
     <ProjectReference Include="..\JeekNoteExplorerMcp\JeekNoteExplorerMcp.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <AdditionalFiles Include="..\Bin\Data\Languages.tab" Link="Data\Languages.tab" />
+    <Content Include="..\Bin\Data\Languages.tab" Link="Data\Languages.tab" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\Bin\NewFiles\.md;..\Bin\NewFiles\.txt" Link="NewFiles\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PublishAdapter" AfterTargets="Publish">

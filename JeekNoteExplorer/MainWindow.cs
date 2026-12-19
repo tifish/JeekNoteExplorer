@@ -17,6 +17,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia.Win32;
+using Jeek.Avalonia.Localization;
 
 namespace JeekNoteExplorer;
 
@@ -39,7 +40,6 @@ sealed partial class MainWindow : Window
     private readonly TextBox _filter = new()
     {
         Name = "filterTextBox",
-        PlaceholderText = "Search notes… (Ctrl+F)",
     };
     private readonly CheckBox _all = new()
     {
@@ -135,7 +135,7 @@ sealed partial class MainWindow : Window
     private sealed record Row(Document Doc, int Depth, bool Expanded, bool Match, bool Editing = false, bool HasAssets = false, bool IsCut = false);
     private Row? Selected => _tree.SelectedItem as Row;
     private string? _beforeFilter;
-    private string? _hotkeyError;
+    private string? _hotkeyErrorKey;
     private string? _pendingSelection;
     private TextBox? _editor;
     private Document? _editing;
@@ -143,7 +143,7 @@ sealed partial class MainWindow : Window
 
     public int RowCount => _rows.Count;
     internal bool IsEditingNode => _editor != null;
-    internal string? HotkeyError => _hotkeyError;
+    internal string? HotkeyError => _hotkeyErrorKey == null ? null : Localizer.Get(LocKeys.ErrorShortcutUnavailable, _hotkeyErrorKey);
 
     internal void SetStatus(string text) => SetStatus(text, StatusLevel.Normal, autoClear: false);
 
@@ -170,6 +170,29 @@ sealed partial class MainWindow : Window
         }
         return ActualThemeVariant.ToString();
     }
+
+    internal string DebugGetLanguage() => Localizer.Language;
+
+    internal string DebugSetLanguage(string language)
+    {
+        AppSettings.ApplyLanguage(language);
+        return Localizer.Language;
+    }
+
+    internal JsonObject DebugGetLocalizationSnapshot() => new()
+    {
+        ["activeLanguage"] = Localizer.Language,
+        ["savedLanguage"] = Settings.Language,
+        ["title"] = Title,
+        ["searchPlaceholder"] = _filter.PlaceholderText,
+        ["scopeTooltip"] = ToolTip.GetTip(_all)?.ToString(),
+        ["ctxOpen"] = _ctxOpen.Header?.ToString(),
+        ["ctxDelete"] = _ctxDelete.Header?.ToString(),
+        ["settingsTooltip"] = ToolTip.GetTip(_settingsBtn)?.ToString(),
+        ["statusText"] = _status.Text,
+        ["trayToolTip"] = Program.DebugTrayIcon?.ToolTipText,
+        ["trayExitHeader"] = Program.DebugTrayExitItem?.Header?.ToString(),
+    };
 
     internal JsonObject DebugGetTreeState()
     {
@@ -273,7 +296,7 @@ sealed partial class MainWindow : Window
     public MainWindow()
     {
         Instance = this;
-        Title = "Jeek Note";
+        Title = Localizer.Get(LocKeys.AppTitle);
         Width = 540;
         Height = 700;
         MinWidth = 440;
@@ -295,8 +318,6 @@ sealed partial class MainWindow : Window
         _matchCountBadge.Child = _matchCountText;
         _clearFilterButton.Classes.Add("icon-ghost");
         _clearFilterButton.Content = Icons.Create(Icons.Clear, 11, AppTheme.TextSecondaryBrush);
-        ToolTip.SetTip(_clearFilterButton, "Clear filter (Esc)");
-        AutomationProperties.SetName(_clearFilterButton, "Clear filter");
         _clearFilterButton.Click += (_, _) =>
         {
             ClearFilter();
@@ -321,12 +342,12 @@ sealed partial class MainWindow : Window
         searchBar.Children.Add(_all);
 
         // Layer 2: Compact borderless icon toolbar
-        _newFileBtn = MakeToolbarButton("newFileButton", Icons.NewFile, "New file (Ctrl+N)", () => Command(Key.N));
-        _newFolderBtn = MakeToolbarButton("newFolderButton", Icons.NewFolder, "New folder (F7)", () => Command(Key.F7));
-        _renameBtn = MakeToolbarButton("renameButton", Icons.Rename, "Rename (F2)", () => Command(Key.F2));
-        _deleteBtn = MakeToolbarButton("deleteButton", Icons.Delete, "Delete (Del)", () => Command(Key.Delete));
-        _refreshBtn = MakeToolbarButton("refreshButton", Icons.Refresh, "Refresh (F5)", () => Command(Key.F5));
-        _settingsBtn = MakeToolbarButton("settingsButton", Icons.Settings, "Settings (Ctrl+Alt+S)", () => Command(Key.S));
+        _newFileBtn = MakeToolbarButton("newFileButton", Icons.NewFile, Localizer.Get(LocKeys.ToolbarNewFile), () => Command(Key.N));
+        _newFolderBtn = MakeToolbarButton("newFolderButton", Icons.NewFolder, Localizer.Get(LocKeys.ToolbarNewFolder), () => Command(Key.F7));
+        _renameBtn = MakeToolbarButton("renameButton", Icons.Rename, Localizer.Get(LocKeys.ToolbarRename), () => Command(Key.F2));
+        _deleteBtn = MakeToolbarButton("deleteButton", Icons.Delete, Localizer.Get(LocKeys.ToolbarDelete), () => Command(Key.Delete));
+        _refreshBtn = MakeToolbarButton("refreshButton", Icons.Refresh, Localizer.Get(LocKeys.ToolbarRefresh), () => Command(Key.F5));
+        _settingsBtn = MakeToolbarButton("settingsButton", Icons.Settings, Localizer.Get(LocKeys.ToolbarSettings), () => Command(Key.S));
 
         var toolbarDivider = new Border
         {
@@ -376,15 +397,15 @@ sealed partial class MainWindow : Window
         treeCard.Classes.Add("card");
 
         // Context menu with native InputGesture, 14px vector icons, and 4 logical groups
-        _ctxOpen = MakeMenuItem("Open", Icons.FileGeneric, new KeyGesture(Key.Enter), () => Command(Key.Enter));
-        _ctxExplore = MakeMenuItem("Show in Explorer", Icons.OpenExplorer, null, () => Command(Key.E));
-        _ctxNewFile = MakeMenuItem("New file", Icons.NewFile, new KeyGesture(Key.N, KeyModifiers.Control), () => Command(Key.N));
-        _ctxNewFolder = MakeMenuItem("New folder", Icons.NewFolder, new KeyGesture(Key.F7), () => Command(Key.F7));
-        _ctxRename = MakeMenuItem("Rename", Icons.Rename, new KeyGesture(Key.F2), () => Command(Key.F2));
-        _ctxDelete = MakeMenuItem("Delete", Icons.Delete, new KeyGesture(Key.Delete), () => Command(Key.Delete));
-        _ctxCopy = MakeMenuItem("Copy", Icons.Copy, new KeyGesture(Key.C, KeyModifiers.Control), () => Command(Key.C));
-        _ctxCut = MakeMenuItem("Cut", Icons.Cut, new KeyGesture(Key.X, KeyModifiers.Control), () => Command(Key.X));
-        _ctxPaste = MakeMenuItem("Paste", Icons.Paste, new KeyGesture(Key.V, KeyModifiers.Control), () => Command(Key.V));
+        _ctxOpen = MakeMenuItem(Localizer.Get(LocKeys.MenuOpen), Icons.FileGeneric, new KeyGesture(Key.Enter), () => Command(Key.Enter));
+        _ctxExplore = MakeMenuItem(Localizer.Get(LocKeys.MenuShowInExplorer), Icons.OpenExplorer, null, () => Command(Key.E));
+        _ctxNewFile = MakeMenuItem(Localizer.Get(LocKeys.MenuNewFile), Icons.NewFile, new KeyGesture(Key.N, KeyModifiers.Control), () => Command(Key.N));
+        _ctxNewFolder = MakeMenuItem(Localizer.Get(LocKeys.MenuNewFolder), Icons.NewFolder, new KeyGesture(Key.F7), () => Command(Key.F7));
+        _ctxRename = MakeMenuItem(Localizer.Get(LocKeys.MenuRename), Icons.Rename, new KeyGesture(Key.F2), () => Command(Key.F2));
+        _ctxDelete = MakeMenuItem(Localizer.Get(LocKeys.MenuDelete), Icons.Delete, new KeyGesture(Key.Delete), () => Command(Key.Delete));
+        _ctxCopy = MakeMenuItem(Localizer.Get(LocKeys.MenuCopy), Icons.Copy, new KeyGesture(Key.C, KeyModifiers.Control), () => Command(Key.C));
+        _ctxCut = MakeMenuItem(Localizer.Get(LocKeys.MenuCut), Icons.Cut, new KeyGesture(Key.X, KeyModifiers.Control), () => Command(Key.X));
+        _ctxPaste = MakeMenuItem(Localizer.Get(LocKeys.MenuPaste), Icons.Paste, new KeyGesture(Key.V, KeyModifiers.Control), () => Command(Key.V));
 
         var contextMenu = new ContextMenu
         {
@@ -523,6 +544,8 @@ sealed partial class MainWindow : Window
         RootFolder.Root.FullPath = Settings.NoteFolder;
         RootFolder.Refresh();
         RestoreSavedSelection();
+        ApplyLocalization();
+        Localizer.LanguageChanged += OnLanguageChanged;
         RootFolder.Changed += (_, _) => OnRootFolderChanged();
         AppSettings.StartRoamingWatcher();
         Win32Properties.AddWndProcHookCallback(this, WndProc);
@@ -586,13 +609,71 @@ sealed partial class MainWindow : Window
         return item;
     }
 
+    private static void SetToolbarButtonTip(Button button, string key)
+    {
+        var tip = Localizer.Get(key);
+        ToolTip.SetTip(button, tip);
+        AutomationProperties.SetName(button, tip);
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) ApplyLocalization();
+        else Dispatcher.UIThread.Post(ApplyLocalization);
+    }
+
+    private void ApplyLocalization()
+    {
+        Title = Localizer.Get(LocKeys.AppTitle);
+        _filterImClient.UpdatePlaceholder(Localizer.Get(LocKeys.SearchPlaceholder));
+        ToolTip.SetTip(_clearFilterButton, Localizer.Get(LocKeys.ClearFilterTooltip));
+        AutomationProperties.SetName(_clearFilterButton, Localizer.Get(LocKeys.ClearFilter));
+        UpdateScopePillVisual();
+
+        SetToolbarButtonTip(_newFileBtn, LocKeys.ToolbarNewFile);
+        SetToolbarButtonTip(_newFolderBtn, LocKeys.ToolbarNewFolder);
+        SetToolbarButtonTip(_renameBtn, LocKeys.ToolbarRename);
+        SetToolbarButtonTip(_deleteBtn, LocKeys.ToolbarDelete);
+        SetToolbarButtonTip(_refreshBtn, LocKeys.ToolbarRefresh);
+        SetToolbarButtonTip(_settingsBtn, LocKeys.ToolbarSettings);
+
+        _ctxOpen.Header = Localizer.Get(LocKeys.MenuOpen);
+        _ctxExplore.Header = Localizer.Get(LocKeys.MenuShowInExplorer);
+        _ctxNewFile.Header = Localizer.Get(LocKeys.MenuNewFile);
+        _ctxNewFolder.Header = Localizer.Get(LocKeys.MenuNewFolder);
+        _ctxRename.Header = Localizer.Get(LocKeys.MenuRename);
+        _ctxDelete.Header = Localizer.Get(LocKeys.MenuDelete);
+        _ctxCopy.Header = Localizer.Get(LocKeys.MenuCopy);
+        _ctxCut.Header = Localizer.Get(LocKeys.MenuCut);
+        _ctxPaste.Header = Localizer.Get(LocKeys.MenuPaste);
+
+        if (_editor != null && _editing != null)
+        {
+            _editor.PlaceholderText = _creating
+                ? Localizer.Get(_editing.IsFolder ? LocKeys.InlineFolderNamePlaceholder : LocKeys.InlineNoteNamePlaceholder)
+                : Localizer.Get(LocKeys.InlineNewNamePlaceholder);
+        }
+        else if (_rows.Count > 0)
+        {
+            var selectedIndex = _tree.SelectedIndex;
+            _tree.ItemsSource = _rows.ToArray();
+            if (selectedIndex >= 0 && selectedIndex < _rows.Count)
+                _tree.SelectedIndex = selectedIndex;
+        }
+
+        UpdateEmptyState(_currentFilters.Count > 0);
+        _statusTimer.Stop();
+        _transientStatus = false;
+        UpdateStatus();
+    }
+
     private void UpdateScopePillVisual()
     {
         var all = _all.IsChecked == true;
         var icon = Icons.Create(all ? Icons.Globe : Icons.FolderScope, 13);
         var label = new TextBlock
         {
-            Text = all ? "All" : "Local",
+            Text = Localizer.Get(all ? LocKeys.ScopeAll : LocKeys.ScopeLocal),
             VerticalAlignment = VerticalAlignment.Center,
         };
         _all.Content = new StackPanel
@@ -602,9 +683,7 @@ sealed partial class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Children = { icon, label },
         };
-        ToolTip.SetTip(_all, all
-            ? "Searching all folders (click to limit to current folder)"
-            : "Searching current folder only (click to search all folders)");
+        ToolTip.SetTip(_all, Localizer.Get(all ? LocKeys.ScopeAllTooltip : LocKeys.ScopeLocalTooltip));
     }
 
     private void UpdateToolbarState()
@@ -739,7 +818,7 @@ sealed partial class MainWindow : Window
 
             if (row.Doc is Folder { IsDirectoryLink: true })
             {
-                var linkText = new TextBlock { Text = "Link", FontSize = 10, FontWeight = FontWeight.Medium };
+                var linkText = new TextBlock { Text = Localizer.Get(LocKeys.BadgeLink), FontSize = 10, FontWeight = FontWeight.Medium };
                 linkText[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextSecondaryBrush);
                 var linkPill = new Border
                 {
@@ -755,7 +834,7 @@ sealed partial class MainWindow : Window
 
             if (_currentFilters.Count > 0 && row.Match && row.Doc.IsPinyinMatch(_currentFilters))
             {
-                var pyText = new TextBlock { Text = "PY", FontSize = 10, FontWeight = FontWeight.SemiBold };
+                var pyText = new TextBlock { Text = Localizer.Get(LocKeys.BadgePinyin), FontSize = 10, FontWeight = FontWeight.SemiBold };
                 pyText[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.PinyinBadgeFg);
                 var pyPill = new Border
                 {
@@ -764,7 +843,7 @@ sealed partial class MainWindow : Window
                     Child = pyText,
                 };
                 pyPill[!Border.BackgroundProperty] = AppTheme.Dyn(AppTheme.PinyinBadgeBg);
-                ToolTip.SetTip(pyPill, "Matched by Pinyin initials");
+                ToolTip.SetTip(pyPill, Localizer.Get(LocKeys.BadgePinyinTooltip));
                 AddBadge(pyPill);
             }
 
@@ -772,7 +851,7 @@ sealed partial class MainWindow : Window
             {
                 var clip = Icons.Create(Icons.Attachment, 12, AppTheme.TextMutedBrush);
                 clip.Name = "attachmentIcon";
-                ToolTip.SetTip(clip, "Has companion .assets folder");
+                ToolTip.SetTip(clip, Localizer.Get(LocKeys.BadgeAssetsTooltip));
                 AddBadge(clip);
             }
 
@@ -918,7 +997,7 @@ sealed partial class MainWindow : Window
         if (row.Doc is Folder { IsDirectoryLink: true } link)
         {
             ShellFile.Explore(link.FullPath);
-            SetStatus($"Opened linked folder: {link.Name}", StatusLevel.Info, autoClear: true);
+            SetStatus(Localizer.Get(LocKeys.StatusOpenedLinkedFolder, link.Name), StatusLevel.Info, autoClear: true);
             return;
         }
         if (!string.IsNullOrWhiteSpace(_filter.Text) || IsFilterComposing())
@@ -1070,11 +1149,11 @@ sealed partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(Settings.NoteFolder) || !Directory.Exists(Settings.NoteFolder))
         {
             iconGeom = Icons.FolderOpen;
-            title = string.IsNullOrWhiteSpace(Settings.NoteFolder)
-                ? "No notes folder configured"
-                : "Notes folder not found";
-            subtitle = "Choose a local folder in Settings to start browsing and searching your notes.";
-            var btn = new Button { Content = "Open Settings", Focusable = false };
+            title = Localizer.Get(string.IsNullOrWhiteSpace(Settings.NoteFolder)
+                ? LocKeys.EmptyNoFolderTitle
+                : LocKeys.EmptyFolderNotFoundTitle);
+            subtitle = Localizer.Get(LocKeys.EmptyNoFolderSubtitle);
+            var btn = new Button { Content = Localizer.Get(LocKeys.OpenSettings), Focusable = false };
             btn.Classes.Add("primary");
             btn.Click += (_, _) => OpenSettings();
             actions.Children.Add(btn);
@@ -1082,18 +1161,18 @@ sealed partial class MainWindow : Window
         else if (filtering)
         {
             iconGeom = Icons.Search;
-            title = "No matching notes";
+            title = Localizer.Get(LocKeys.EmptyNoMatchesTitle);
             var query = _filter.Text?.Trim() ?? "";
-            subtitle = _all.IsChecked == true
-                ? $"No notes matched \"{query}\"."
-                : $"No notes matched \"{query}\" in the current folder.";
-            var clearBtn = new Button { Content = "Clear filter", Focusable = false };
+            subtitle = Localizer.Get(_all.IsChecked == true
+                ? LocKeys.EmptyNoMatchesAllSubtitle
+                : LocKeys.EmptyNoMatchesLocalSubtitle, query);
+            var clearBtn = new Button { Content = Localizer.Get(LocKeys.ClearFilter), Focusable = false };
             clearBtn.Classes.Add("secondary");
             clearBtn.Click += (_, _) => { ClearFilter(); FocusTree(); };
             actions.Children.Add(clearBtn);
             if (_all.IsChecked != true)
             {
-                var allBtn = new Button { Content = "Search all", Focusable = false };
+                var allBtn = new Button { Content = Localizer.Get(LocKeys.SearchAll), Focusable = false };
                 allBtn.Classes.Add("primary");
                 allBtn.Click += (_, _) => _all.IsChecked = true;
                 actions.Children.Add(allBtn);
@@ -1102,12 +1181,12 @@ sealed partial class MainWindow : Window
         else
         {
             iconGeom = Icons.NewFile;
-            title = "This folder is empty";
-            subtitle = "Create a new note or subfolder to organize your ideas.";
-            var newBtn = new Button { Content = "New note", Focusable = false };
+            title = Localizer.Get(LocKeys.EmptyFolderTitle);
+            subtitle = Localizer.Get(LocKeys.EmptyFolderSubtitle);
+            var newBtn = new Button { Content = Localizer.Get(LocKeys.NewNote), Focusable = false };
             newBtn.Classes.Add("primary");
             newBtn.Click += (_, _) => Command(Key.N);
-            var folderBtn = new Button { Content = "New folder", Focusable = false };
+            var folderBtn = new Button { Content = Localizer.Get(LocKeys.MenuNewFolder), Focusable = false };
             folderBtn.Classes.Add("secondary");
             folderBtn.Click += (_, _) => Command(Key.F7);
             actions.Children.Add(newBtn);
@@ -1154,21 +1233,24 @@ sealed partial class MainWindow : Window
     private void UpdateStatus()
     {
         UpdateHotkeyBadge();
-        if (_transientStatus && _hotkeyError == null)
+        var hotkeyError = HotkeyError;
+        if (_transientStatus && hotkeyError == null)
             return;
 
-        if (_hotkeyError != null)
+        if (hotkeyError != null)
         {
-            ApplyStatusVisual(_hotkeyError, StatusLevel.Warning);
+            ApplyStatusVisual(hotkeyError, StatusLevel.Warning);
         }
         else if (Settings.NoteFolder.Length == 0)
         {
-            ApplyStatusVisual("Choose a notes folder in Settings.", StatusLevel.Info);
+            ApplyStatusVisual(Localizer.Get(LocKeys.StatusChooseNotesFolder), StatusLevel.Info);
         }
         else
         {
             var count = _rows.Count(r => r.Match);
-            var summary = $"{count} {(count == 1 ? "item" : "items")}  ·  {Settings.NoteFolder}";
+            var summary = Localizer.Get(
+                count == 1 ? LocKeys.StatusItemCountSingular : LocKeys.StatusItemCountPlural,
+                count, Settings.NoteFolder);
             ApplyStatusVisual(summary, StatusLevel.Normal);
         }
     }
@@ -1202,12 +1284,13 @@ sealed partial class MainWindow : Window
 
     private void UpdateHotkeyBadge()
     {
-        var hasError = _hotkeyError != null;
+        var hotkeyError = HotkeyError;
+        var hasError = hotkeyError != null;
         _hotkeyBadge.Classes.Set("warning", hasError);
 
         var display = hasError
-            ? "Hotkey conflict"
-            : string.IsNullOrWhiteSpace(Settings.WakeUpKey) ? "No shortcut" : Settings.WakeUpKey;
+            ? Localizer.Get(LocKeys.HotkeyConflict)
+            : string.IsNullOrWhiteSpace(Settings.WakeUpKey) ? Localizer.Get(LocKeys.NoShortcut) : Settings.WakeUpKey;
         var badgeIcon = Icons.Create(hasError ? Icons.Warning : Icons.Keyboard, 11);
         var badgeText = new TextBlock
         {
@@ -1224,8 +1307,8 @@ sealed partial class MainWindow : Window
             Children = { badgeIcon, badgeText },
         };
         ToolTip.SetTip(_hotkeyBadge, hasError
-            ? $"{_hotkeyError} — click to configure in Settings"
-            : $"Global shortcut: {display} (click to configure)");
+            ? Localizer.Get(LocKeys.HotkeyBadgeConflictTooltip, hotkeyError!)
+            : Localizer.Get(LocKeys.HotkeyBadgeTooltip, display));
     }
 
     private void SelectRow(int index)
@@ -1298,7 +1381,7 @@ sealed partial class MainWindow : Window
                 case Key.S: OpenSettings(); break;
                 case Key.R or Key.F5:
                     RootFolder.Refresh();
-                    SetStatus("Refreshed note tree", StatusLevel.Info, autoClear: true);
+                    SetStatus(Localizer.Get(LocKeys.StatusRefreshedTree), StatusLevel.Info, autoClear: true);
                     break;
                 case Key.Back:
                     if (_filter.Text is { Length: > 0 } text)
@@ -1346,7 +1429,7 @@ sealed partial class MainWindow : Window
                     if (rightFolder.IsDirectoryLink)
                     {
                         ShellFile.Explore(rightFolder.FullPath);
-                        SetStatus($"Opened linked folder: {rightFolder.Name}", StatusLevel.Info, autoClear: true);
+                        SetStatus(Localizer.Get(LocKeys.StatusOpenedLinkedFolder, rightFolder.Name), StatusLevel.Info, autoClear: true);
                     }
                     else if (!row.Expanded) Toggle(row);
                     else { SelectRow(_rows.FindIndex(r => r.Doc.Parent == doc)); FocusTree(); }
@@ -1355,7 +1438,7 @@ sealed partial class MainWindow : Window
                     if (folder.IsDirectoryLink)
                     {
                         ShellFile.Explore(folder.FullPath);
-                        SetStatus($"Opened linked folder: {folder.Name}", StatusLevel.Info, autoClear: true);
+                        SetStatus(Localizer.Get(LocKeys.StatusOpenedLinkedFolder, folder.Name), StatusLevel.Info, autoClear: true);
                         break;
                     }
                     ExpandFolderAndAncestors(folder);
@@ -1373,13 +1456,13 @@ sealed partial class MainWindow : Window
                         _cutPath = null;
                         RefreshTree(doc.FullPath);
                     }
-                    SetStatus($"Copied {doc.Name}", StatusLevel.Success, autoClear: true);
+                    SetStatus(Localizer.Get(LocKeys.StatusCopied, doc.Name), StatusLevel.Success, autoClear: true);
                     break;
                 case Key.X when doc != null:
                     doc.CutToClipboard();
                     _cutPath = doc.FullPath;
                     RefreshTree(doc.FullPath);
-                    SetStatus($"Cut {doc.Name}", StatusLevel.Info, autoClear: true);
+                    SetStatus(Localizer.Get(LocKeys.StatusCut, doc.Name), StatusLevel.Info, autoClear: true);
                     break;
                 case Key.V when Directory.Exists(RootFolder.Root.FullPath):
                     var hadCut = _cutPath != null;
@@ -1388,14 +1471,15 @@ sealed partial class MainWindow : Window
                     if (hadCut) RefreshTree();
                     break;
                 case Key.Delete when doc != null:
-                    if (await Dialog.Ask(this, $"Move \"{doc.Name}\" to the Recycle Bin?", "Delete", "Cancel",
-                        title: "Move to Recycle Bin", kind: DialogKind.Danger) == true)
+                    if (await Dialog.Ask(this, Localizer.Get(LocKeys.ConfirmDeleteMessage, doc.Name),
+                        Localizer.Get(LocKeys.MenuDelete), Localizer.Get(LocKeys.Cancel),
+                        title: Localizer.Get(LocKeys.ConfirmDeleteTitle), kind: DialogKind.Danger) == true)
                     {
                         var current = _tree.SelectedIndex;
                         _pendingSelection = current + 1 < _rows.Count ? _rows[current + 1].Doc.FullPath
                             : current > 0 ? _rows[current - 1].Doc.FullPath : null;
                         if (doc.DeleteInFileSystem())
-                            SetStatus($"Moved {doc.Name} to Recycle Bin", StatusLevel.Info, autoClear: true);
+                            SetStatus(Localizer.Get(LocKeys.StatusMovedToRecycleBin, doc.Name), StatusLevel.Info, autoClear: true);
                         else
                             _pendingSelection = null;
                     }
@@ -1444,7 +1528,9 @@ sealed partial class MainWindow : Window
         {
             Name = "inlineEditor",
             Text = _editing.Name,
-            PlaceholderText = _creating ? (_editing.IsFolder ? "Folder name" : "Note name (e.g. note.md)") : "New name",
+            PlaceholderText = _creating
+                ? Localizer.Get(_editing.IsFolder ? LocKeys.InlineFolderNamePlaceholder : LocKeys.InlineNoteNamePlaceholder)
+                : Localizer.Get(LocKeys.InlineNewNamePlaceholder),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -1498,14 +1584,14 @@ sealed partial class MainWindow : Window
             try
             {
                 if (!Document.IsValidName(name))
-                    throw new IOException("Enter a single valid file or folder name.");
+                    throw new IOException(Localizer.Get(LocKeys.ErrorInvalidFileName));
                 var path = Path.Combine(doc.Parent!.FullPath, name);
                 if (!_creating)
                 {
                     if (!doc.RenameInFileSystem(name))
-                        throw new IOException("Rename failed. Check the name, destination and attached assets.");
+                        throw new IOException(Localizer.Get(LocKeys.ErrorRenameFailed));
                 }
-                else if (File.Exists(path) || Directory.Exists(path)) throw new IOException("That name is already in use.");
+                else if (File.Exists(path) || Directory.Exists(path)) throw new IOException(Localizer.Get(LocKeys.ErrorNameInUse));
                 else if (doc.IsFolder) Directory.CreateDirectory(path);
                 else
                 {
@@ -1769,6 +1855,14 @@ sealed partial class MainWindow : Window
                 _filter.PlaceholderText = _savedPlaceholder;
                 _savedPlaceholder = null;
             }
+        }
+
+        public void UpdatePlaceholder(string text)
+        {
+            if (_savedPlaceholder != null)
+                _savedPlaceholder = text;
+            else
+                _filter.PlaceholderText = text;
         }
 
         private void SyncCaretToEnd()

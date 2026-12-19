@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Jeek.Avalonia.Localization;
 using JeekTools;
 using JeekTools.Update;
 
@@ -20,13 +21,25 @@ internal enum DialogKind
 
 sealed class SettingsWindow : Window
 {
+    private static readonly string[] LanguageCodes = ["", "en", "zh"];
+    private static readonly int[] Intervals = [0, 6, 24, 168];
+
     private readonly MainWindow _owner;
     private readonly string _initialWakeUpKey = Hotkey.Parse(Settings.WakeUpKey).ToString();
+    private bool _updatingLocalization;
+    private bool _saved;
+    private bool _isCheckingUpdates;
+
     private readonly TextBox _notes = new()
     {
         Name = "noteFolder",
         Text = Settings.NoteFolder,
-        PlaceholderText = "Select your notes root folder…",
+        CornerRadius = new CornerRadius(6),
+    };
+    private readonly ComboBox _language = new()
+    {
+        Name = "languageComboBox",
+        HorizontalAlignment = HorizontalAlignment.Stretch,
         CornerRadius = new CornerRadius(6),
     };
     private readonly HotkeyInputBox _hotkey = new()
@@ -37,8 +50,6 @@ sealed class SettingsWindow : Window
     private readonly ComboBox _mode = new()
     {
         Name = "storageMode",
-        ItemsSource = new[] { "Default", "Portable", "Custom" },
-        SelectedIndex = (int)AppSettings.EffectiveStorageLocation,
         HorizontalAlignment = HorizontalAlignment.Stretch,
         CornerRadius = new CornerRadius(6),
     };
@@ -46,24 +57,18 @@ sealed class SettingsWindow : Window
     {
         Name = "customFolder",
         Text = Settings.CustomStoragePath,
-        PlaceholderText = "Select custom configuration folder…",
         CornerRadius = new CornerRadius(6),
     };
     private readonly CheckBox _startup = new()
     {
-        Content = "Start with Windows",
         IsChecked = Settings.StartWithSystem,
     };
     private readonly CheckBox _updates = new()
     {
-        Content = "Check at startup",
         IsChecked = Settings.CheckAtStartup,
     };
-    private static readonly int[] Intervals = [0, 6, 24, 168];
     private readonly ComboBox _period = new()
     {
-        ItemsSource = new[] { "Never", "Every 6 hours", "Daily", "Weekly" },
-        SelectedIndex = Math.Max(0, Array.IndexOf(Intervals, Settings.UpdateHours)),
         HorizontalAlignment = HorizontalAlignment.Stretch,
         CornerRadius = new CornerRadius(6),
     };
@@ -94,11 +99,27 @@ sealed class SettingsWindow : Window
     };
     private readonly Button _checkUpdatesButton;
     private readonly TextBlock _checkUpdatesLabel;
+    private readonly TextBlock _notesCardTitle;
+    private readonly TextBlock _notesLabel;
+    private readonly Button _notesBrowseButton;
+    private readonly TextBlock _startupCaption;
+    private readonly TextBlock _languageLabel;
+    private readonly TextBlock _shortcutCardTitle;
+    private readonly TextBlock _wakeUpLabel;
+    private readonly TextBlock _storageCardTitle;
+    private readonly TextBlock _storageModeLabel;
+    private readonly TextBlock _customFolderLabel;
+    private readonly Button _customBrowseButton;
+    private readonly Button _openConfigBtn;
+    private readonly TextBlock _configDirCaption;
+    private readonly TextBlock _updatesCardTitle;
+    private readonly TextBlock _periodLabel;
+    private readonly Button _cancelBtn;
+    private readonly Button _saveBtn;
 
     public SettingsWindow(MainWindow owner)
     {
         _owner = owner;
-        Title = "Jeek Note · Settings";
         Icon = owner.Icon;
         Width = 520;
         MinWidth = 440;
@@ -107,21 +128,28 @@ sealed class SettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         AppTheme.ApplyWindowChrome(this);
         _notes.Classes.Add("field-input");
+        _language.Classes.Add("field-input");
         _hotkey.Classes.Add("field-input");
         _custom.Classes.Add("field-input");
         _mode.Classes.Add("field-input");
         _period.Classes.Add("field-input");
 
         // Card 1: Notes & Startup
-        var startupCaption = MakeMutedText("Launch Jeek Note minimized to the system tray on sign-in.");
-        startupCaption.Margin = new Thickness(28, -4, 0, 0);
+        _notesLabel = MakeFieldLabel();
+        var notesPicker = FolderPicker(_notes, out _notesBrowseButton);
+        _startupCaption = MakeMutedText();
+        _startupCaption.Margin = new Thickness(28, -4, 0, 0);
+        _languageLabel = MakeFieldLabel();
         var notesCard = MakeCard(
-            Icons.FolderOpen, "Notes & Startup",
-            MakeFieldLabel("Notes folder"),
-            FolderPicker(_notes),
+            Icons.FolderOpen, out _notesCardTitle,
+            _notesLabel,
+            notesPicker,
             MakeDivider(),
             _startup,
-            startupCaption);
+            _startupCaption,
+            MakeDivider(),
+            _languageLabel,
+            _language);
 
         // Card 2: Global Shortcut
         var hotkeyHintRow = new Grid
@@ -133,41 +161,46 @@ sealed class SettingsWindow : Window
         Grid.SetColumn(_hotkeyHint, 1);
         hotkeyHintRow.Children.Add(_hotkeyHint);
         _hotkey.TextChanged += (_, _) => UpdateHotkeyHint();
-        UpdateHotkeyHint();
 
+        _wakeUpLabel = MakeFieldLabel();
         var shortcutCard = MakeCard(
-            Icons.Keyboard, "Global Shortcut",
-            MakeFieldLabel("Wake-up shortcut"),
+            Icons.Keyboard, out _shortcutCardTitle,
+            _wakeUpLabel,
             _hotkey,
             hotkeyHintRow);
 
         // Card 3: Configuration Storage
+        _storageModeLabel = MakeFieldLabel();
+        _customFolderLabel = MakeFieldLabel();
+        var customPicker = FolderPicker(_custom, out _customBrowseButton);
         var customPanel = new StackPanel
         {
             Spacing = 6,
-            IsVisible = _mode.SelectedIndex == 2,
-            Children = { MakeFieldLabel("Custom folder"), FolderPicker(_custom) },
+            IsVisible = AppSettings.EffectiveStorageLocation == StorageLocation.CustomDirectory,
+            Children = { _customFolderLabel, customPicker },
         };
-        _mode.SelectionChanged += (_, _) => customPanel.IsVisible = _mode.SelectedIndex == 2;
+        _mode.SelectionChanged += (_, _) =>
+        {
+            if (!_updatingLocalization)
+                customPanel.IsVisible = _mode.SelectedIndex == 2;
+        };
 
-        var openConfigBtn = new Button
+        _openConfigBtn = new Button
         {
             Name = "openConfigDirButton",
             Focusable = false,
             Content = Icons.Create(Icons.OpenExplorer, 14, AppTheme.TextSecondaryBrush),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        openConfigBtn.Classes.Add("icon-ghost");
-        ToolTip.SetTip(openConfigBtn, "Open configuration folder in Explorer");
-        openConfigBtn.Click += (_, _) => OpenConfigDirectory();
+        _openConfigBtn.Classes.Add("icon-ghost");
+        _openConfigBtn.Click += (_, _) => OpenConfigDirectory();
 
-        var configDirCaption = new TextBlock
+        _configDirCaption = new TextBlock
         {
-            Text = "Active configuration directory",
             FontSize = 11,
             FontWeight = FontWeight.Medium,
         };
-        configDirCaption[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextMutedBrush);
+        _configDirCaption[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextMutedBrush);
 
         var configDirPath = new TextBlock
         {
@@ -180,12 +213,12 @@ sealed class SettingsWindow : Window
         var configPathStack = new StackPanel
         {
             Spacing = 2,
-            Children = { configDirCaption, configDirPath },
+            Children = { _configDirCaption, configDirPath },
         };
         var configDirGrid = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
         configDirGrid.Children.Add(configPathStack);
-        Grid.SetColumn(openConfigBtn, 1);
-        configDirGrid.Children.Add(openConfigBtn);
+        Grid.SetColumn(_openConfigBtn, 1);
+        configDirGrid.Children.Add(_openConfigBtn);
 
         var configDirBox = new Border
         {
@@ -195,8 +228,8 @@ sealed class SettingsWindow : Window
         configDirBox.Classes.Add("subtle-surface");
 
         var storageCard = MakeCard(
-            Icons.Settings, "Configuration Storage",
-            MakeFieldLabel("Storage mode"),
+            Icons.Settings, out _storageCardTitle,
+            _storageModeLabel,
             _mode,
             customPanel,
             configDirBox);
@@ -220,7 +253,6 @@ sealed class SettingsWindow : Window
 
         _checkUpdatesLabel = new TextBlock
         {
-            Text = "Check for updates",
             VerticalAlignment = VerticalAlignment.Center,
         };
         _checkUpdatesButton = new Button
@@ -243,10 +275,11 @@ sealed class SettingsWindow : Window
             ColumnSpacing = 12,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        _periodLabel = MakeFieldLabel();
         var periodStack = new StackPanel
         {
             Spacing = 4,
-            Children = { MakeFieldLabel("Automatic check interval"), _period },
+            Children = { _periodLabel, _period },
         };
         scheduleGrid.Children.Add(periodStack);
         Grid.SetColumn(_checkUpdatesButton, 1);
@@ -254,7 +287,7 @@ sealed class SettingsWindow : Window
         scheduleGrid.Children.Add(_checkUpdatesButton);
 
         var updatesCard = MakeCardWithTrailing(
-            Icons.Update, "Updates & About", versionPill,
+            Icons.Update, out _updatesCardTitle, versionPill,
             _updates,
             scheduleGrid);
 
@@ -268,20 +301,20 @@ sealed class SettingsWindow : Window
         _errorBanner.Child = errorGrid;
 
         // Fixed bottom action bar
-        var cancelBtn = new Button { Content = "Cancel", MinWidth = 84 };
-        cancelBtn.Classes.Add("secondary");
-        cancelBtn.Click += (_, _) => Close();
+        _cancelBtn = new Button { MinWidth = 84 };
+        _cancelBtn.Classes.Add("secondary");
+        _cancelBtn.Click += (_, _) => Close();
 
-        var saveBtn = new Button { Content = "Save", MinWidth = 84 };
-        saveBtn.Classes.Add("primary");
-        saveBtn.Click += (_, _) => SaveSettings();
+        _saveBtn = new Button { MinWidth = 84 };
+        _saveBtn.Classes.Add("primary");
+        _saveBtn.Click += (_, _) => SaveSettings();
 
         var actionRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { cancelBtn, saveBtn },
+            Children = { _cancelBtn, _saveBtn },
         };
         var footerBar = new Border
         {
@@ -312,10 +345,100 @@ sealed class SettingsWindow : Window
         root.Children.Add(footerBar);
         Content = root;
 
+        var initialLangIndex = Array.FindIndex(LanguageCodes,
+            code => string.Equals(code, Settings.Language, StringComparison.OrdinalIgnoreCase));
+        ApplyLocalization(
+            initialLangIndex >= 0 ? initialLangIndex : 0,
+            (int)AppSettings.EffectiveStorageLocation,
+            Math.Max(0, Array.IndexOf(Intervals, Settings.UpdateHours)));
+
+        _language.SelectionChanged += (_, _) =>
+        {
+            if (_updatingLocalization || _language.SelectedIndex < 0 || _language.SelectedIndex >= LanguageCodes.Length)
+                return;
+            AppSettings.ApplyLanguage(LanguageCodes[_language.SelectedIndex]);
+        };
+
+        Localizer.LanguageChanged += OnLanguageChanged;
+        Closed += (_, _) =>
+        {
+            Localizer.LanguageChanged -= OnLanguageChanged;
+            if (!_saved)
+                AppSettings.ApplyLanguage(Settings.Language);
+        };
+
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) Close();
         };
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) ApplyLocalization();
+        else Dispatcher.UIThread.Post(() => ApplyLocalization());
+    }
+
+    private void ApplyLocalization(int? languageIndex = null, int? modeIndex = null, int? periodIndex = null)
+    {
+        _updatingLocalization = true;
+        try
+        {
+            var langIdx = languageIndex ?? (_language.SelectedIndex >= 0 ? _language.SelectedIndex : 0);
+            var modeIdx = modeIndex ?? (_mode.SelectedIndex >= 0 ? _mode.SelectedIndex : 0);
+            var periodIdx = periodIndex ?? (_period.SelectedIndex >= 0 ? _period.SelectedIndex : 0);
+
+            Title = Localizer.Get(LocKeys.SettingsTitle);
+
+            _notesCardTitle.Text = Localizer.Get(LocKeys.CardNotesStartup);
+            _notesLabel.Text = Localizer.Get(LocKeys.NotesFolderLabel);
+            _notes.PlaceholderText = Localizer.Get(LocKeys.NotesFolderPlaceholder);
+            _notesBrowseButton.Content = Localizer.Get(LocKeys.Browse);
+            _startup.Content = Localizer.Get(LocKeys.StartWithWindows);
+            _startupCaption.Text = Localizer.Get(LocKeys.StartWithWindowsCaption);
+            _languageLabel.Text = Localizer.Get(LocKeys.LanguageLabel);
+            _language.ItemsSource = new[] { Localizer.Get(LocKeys.LanguageAuto), "English", "中文" };
+            _language.SelectedIndex = Math.Clamp(langIdx, 0, LanguageCodes.Length - 1);
+
+            _shortcutCardTitle.Text = Localizer.Get(LocKeys.CardGlobalShortcut);
+            _wakeUpLabel.Text = Localizer.Get(LocKeys.WakeUpShortcutLabel);
+            UpdateHotkeyHint();
+
+            _storageCardTitle.Text = Localizer.Get(LocKeys.CardConfigStorage);
+            _storageModeLabel.Text = Localizer.Get(LocKeys.StorageModeLabel);
+            _mode.ItemsSource = new[]
+            {
+                Localizer.Get(LocKeys.StorageModeDefault),
+                Localizer.Get(LocKeys.StorageModePortable),
+                Localizer.Get(LocKeys.StorageModeCustom),
+            };
+            _mode.SelectedIndex = Math.Clamp(modeIdx, 0, 2);
+            _customFolderLabel.Text = Localizer.Get(LocKeys.CustomFolderLabel);
+            _custom.PlaceholderText = Localizer.Get(LocKeys.CustomFolderPlaceholder);
+            _customBrowseButton.Content = Localizer.Get(LocKeys.Browse);
+            ToolTip.SetTip(_openConfigBtn, Localizer.Get(LocKeys.OpenConfigDirTooltip));
+            _configDirCaption.Text = Localizer.Get(LocKeys.ActiveConfigDirCaption);
+
+            _updatesCardTitle.Text = Localizer.Get(LocKeys.CardUpdatesAbout);
+            _updates.Content = Localizer.Get(LocKeys.CheckAtStartup);
+            _periodLabel.Text = Localizer.Get(LocKeys.AutoCheckIntervalLabel);
+            _period.ItemsSource = new[]
+            {
+                Localizer.Get(LocKeys.IntervalNever),
+                Localizer.Get(LocKeys.Interval6Hours),
+                Localizer.Get(LocKeys.IntervalDaily),
+                Localizer.Get(LocKeys.IntervalWeekly),
+            };
+            _period.SelectedIndex = Math.Clamp(periodIdx, 0, Intervals.Length - 1);
+            _checkUpdatesLabel.Text = Localizer.Get(_isCheckingUpdates ? LocKeys.CheckingForUpdates : LocKeys.CheckForUpdates);
+
+            _cancelBtn.Content = Localizer.Get(LocKeys.Cancel);
+            _saveBtn.Content = Localizer.Get(LocKeys.Save);
+        }
+        finally
+        {
+            _updatingLocalization = false;
+        }
     }
 
     private void SetError(string? message)
@@ -329,7 +452,7 @@ sealed class SettingsWindow : Window
         if (_hotkey.IsPreviewing)
         {
             _hotkeyHintIcon.IsVisible = false;
-            _hotkeyHint.Text = "Press a main key to complete the shortcut, or release to cancel.";
+            _hotkeyHint.Text = Localizer.Get(LocKeys.HotkeyHintPreview);
             _hotkeyHint[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.AccentBrush);
             return;
         }
@@ -340,21 +463,21 @@ sealed class SettingsWindow : Window
             _hotkeyHintIcon.Data = Icons.Warning;
             _hotkeyHintIcon[!PathIcon.ForegroundProperty] = AppTheme.Dyn(AppTheme.WarningFg);
             _hotkeyHintIcon.IsVisible = true;
-            _hotkeyHint.Text = "No shortcut set. Press a key combination with a main key before saving.";
+            _hotkeyHint.Text = Localizer.Get(LocKeys.HotkeyHintEmpty);
             _hotkeyHint[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.WarningFg);
         }
-        else if (_owner.HotkeyError != null && current == _initialWakeUpKey)
+        else if (_owner.HotkeyError is { } hotkeyError && current == _initialWakeUpKey)
         {
             _hotkeyHintIcon.Data = Icons.Warning;
             _hotkeyHintIcon[!PathIcon.ForegroundProperty] = AppTheme.Dyn(AppTheme.WarningFg);
             _hotkeyHintIcon.IsVisible = true;
-            _hotkeyHint.Text = $"{_owner.HotkeyError}. Choose another shortcut to resolve the conflict.";
+            _hotkeyHint.Text = Localizer.Get(LocKeys.HotkeyHintConflict, hotkeyError);
             _hotkeyHint[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.WarningFg);
         }
         else
         {
             _hotkeyHintIcon.IsVisible = false;
-            _hotkeyHint.Text = "Focus the field and press a key combination. Press Esc to close without changing.";
+            _hotkeyHint.Text = Localizer.Get(LocKeys.HotkeyHintDefault);
             _hotkeyHint[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextMutedBrush);
         }
     }
@@ -373,21 +496,29 @@ sealed class SettingsWindow : Window
     private async Task RunManualUpdateCheck()
     {
         if (!_checkUpdatesButton.IsEnabled) return;
+        _isCheckingUpdates = true;
         _checkUpdatesButton.IsEnabled = false;
-        _checkUpdatesLabel.Text = "Checking…";
+        _checkUpdatesLabel.Text = Localizer.Get(LocKeys.CheckingForUpdates);
         try { await _owner.CheckUpdatesAsync(true); }
         finally
         {
-            _checkUpdatesLabel.Text = "Check for updates";
+            _isCheckingUpdates = false;
+            _checkUpdatesLabel.Text = Localizer.Get(LocKeys.CheckForUpdates);
             _checkUpdatesButton.IsEnabled = true;
         }
     }
 
-    private static Border MakeCard(StreamGeometry icon, string title, params Control[] body)
-        => MakeCardWithTrailing(icon, title, null, body);
+    private static Border MakeCard(StreamGeometry icon, out TextBlock titleBlock, params Control[] body)
+        => MakeCardWithTrailing(icon, out titleBlock, null, body);
 
-    private static Border MakeCardWithTrailing(StreamGeometry icon, string title, Control? trailing, params Control[] body)
+    private static Border MakeCardWithTrailing(StreamGeometry icon, out TextBlock titleBlock, Control? trailing, params Control[] body)
     {
+        titleBlock = new TextBlock
+        {
+            FontSize = 13.5,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         var headerLeft = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -396,13 +527,7 @@ sealed class SettingsWindow : Window
             Children =
             {
                 Icons.Create(icon, 14, AppTheme.AccentBrush),
-                new TextBlock
-                {
-                    Text = title,
-                    FontSize = 13.5,
-                    FontWeight = FontWeight.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
+                titleBlock,
             },
         };
         var headerGrid = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(0, 0, 0, 2) };
@@ -426,16 +551,16 @@ sealed class SettingsWindow : Window
         return card;
     }
 
-    private static TextBlock MakeFieldLabel(string text)
+    private static TextBlock MakeFieldLabel()
     {
-        var tb = new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeight.Medium };
+        var tb = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium };
         tb[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextSecondaryBrush);
         return tb;
     }
 
-    private static TextBlock MakeMutedText(string text)
+    private static TextBlock MakeMutedText()
     {
-        var tb = new TextBlock { Text = text, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        var tb = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
         tb[!TextBlock.ForegroundProperty] = AppTheme.Dyn(AppTheme.TextMutedBrush);
         return tb;
     }
@@ -447,11 +572,10 @@ sealed class SettingsWindow : Window
         return divider;
     }
 
-    private Grid FolderPicker(TextBox box)
+    private Grid FolderPicker(TextBox box, out Button browse)
     {
-        var browse = new Button
+        browse = new Button
         {
-            Content = "Browse…",
             VerticalAlignment = VerticalAlignment.Stretch,
         };
         browse.Classes.Add("secondary");
@@ -487,28 +611,28 @@ sealed class SettingsWindow : Window
         {
             var notes = _notes.Text?.Trim() ?? "";
             if (notes.Length != 0 && (!Path.IsPathFullyQualified(notes) || !Directory.Exists(notes)))
-                throw new IOException("Choose an existing notes folder.");
+                throw new IOException(Localizer.Get(LocKeys.ErrorChooseExistingNotesFolder));
             var mode = (StorageLocation)_mode.SelectedIndex;
             var custom = _custom.Text?.Trim();
             if (mode == StorageLocation.CustomDirectory && (string.IsNullOrEmpty(custom) || !Path.IsPathFullyQualified(custom)))
-                throw new IOException("Choose a custom storage folder.");
+                throw new IOException(Localizer.Get(LocKeys.ErrorChooseCustomStorageFolder));
 
             var hotkey = Hotkey.Parse(_hotkey.Text ?? "");
             var hotkeyText = hotkey.ToString();
             hotkeyChanged = hotkeyText != _initialWakeUpKey;
             if (hotkey.KeyCode == Key.None || (hotkeyChanged && !_owner.RegisterWakeUpHotkey(hotkeyText)))
-                throw new IOException("Choose an available shortcut with a main key.");
+                throw new IOException(Localizer.Get(LocKeys.ErrorChooseAvailableShortcut));
 
             if (mode != AppSettings.EffectiveStorageLocation ||
                 (mode == StorageLocation.CustomDirectory
                  && !string.Equals(custom ?? "", Settings.CustomStoragePath ?? "", StringComparison.OrdinalIgnoreCase)))
             {
                 var portable = AppSettings.IsPortable;
-                var move = await Dialog.Ask(this, portable
-                    ? "Leaving portable mode requires moving Config. Replace conflicting files at the destination?"
-                    : "Move Config and replace conflicting files? Choose Keep to leave the current folder in place.",
-                    "Move", portable ? "Cancel" : "Keep",
-                    title: "Change Configuration Storage", kind: DialogKind.Warning);
+                var move = await Dialog.Ask(this, Localizer.Get(portable
+                    ? LocKeys.ChangeStoragePortableMessage
+                    : LocKeys.ChangeStorageMessage),
+                    Localizer.Get(LocKeys.Move), Localizer.Get(portable ? LocKeys.Cancel : LocKeys.Keep),
+                    title: Localizer.Get(LocKeys.ChangeStorageTitle), kind: DialogKind.Warning);
                 if (move == null || (portable && move != true))
                 {
                     RestoreHotkey();
@@ -525,12 +649,15 @@ sealed class SettingsWindow : Window
             else
                 _owner.SyncSelectedNotePathToSettings();
             if (hotkeyChanged) Settings.WakeUpKey = hotkeyText;
+            Settings.Language = LanguageCodes[Math.Clamp(_language.SelectedIndex, 0, LanguageCodes.Length - 1)];
+            AppSettings.ApplyLanguage(Settings.Language);
             Settings.UpdateHours = Intervals[_period.SelectedIndex];
             Settings.CheckAtStartup = _updates.IsChecked == true;
             if (Settings.StartWithSystem != (_startup.IsChecked == true))
                 Settings.StartWithSystem = _startup.IsChecked == true;
             if (!AppSettings.Save())
-                throw new IOException("Could not save settings. See the application log for details.");
+                throw new IOException(Localizer.Get(LocKeys.ErrorSaveSettingsFailed));
+            _saved = true;
             Close();
         }
         catch (Exception ex)
@@ -547,11 +674,11 @@ static class Dialog
         Window owner,
         string message,
         string yes,
-        string? no = "Cancel",
+        string? no = null,
         string? title = null,
         DialogKind kind = DialogKind.Info)
     {
-        var effectiveTitle = title ?? (kind == DialogKind.Danger ? "Confirm action" : "Jeek Note");
+        var effectiveTitle = title ?? Localizer.Get(kind == DialogKind.Danger ? LocKeys.DialogConfirmActionTitle : LocKeys.AppTitle);
         var dialog = new Window
         {
             Title = effectiveTitle,

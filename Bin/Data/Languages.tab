@@ -1,0 +1,137 @@
+	en	zh
+en	English	英文
+zh	Chinese	中文
+AppTitle	Jeek Note	Jeek Note
+TrayExit	Exit	退出
+SearchPlaceholder	Search notes… (Ctrl+F)	搜索笔记… (Ctrl+F)
+ClearFilterTooltip	Clear filter (Esc)	清除筛选 (Esc)
+ClearFilter	Clear filter	清除筛选
+ScopeAll	All	全部
+ScopeLocal	Local	当前
+ScopeAllTooltip	Searching all folders (click to limit to current folder)	正在搜索所有文件夹（点击仅搜索当前文件夹）
+ScopeLocalTooltip	Searching current folder only (click to search all folders)	仅搜索当前文件夹（点击搜索所有文件夹）
+ToolbarNewFile	New file (Ctrl+N)	新建文件 (Ctrl+N)
+ToolbarNewFolder	New folder (F7)	新建文件夹 (F7)
+ToolbarRename	Rename (F2)	重命名 (F2)
+ToolbarDelete	Delete (Del)	删除 (Del)
+ToolbarRefresh	Refresh (F5)	刷新 (F5)
+ToolbarSettings	Settings (Ctrl+Alt+S)	设置 (Ctrl+Alt+S)
+MenuOpen	Open	打开
+MenuShowInExplorer	Show in Explorer	在资源管理器中显示
+MenuNewFile	New file	新建文件
+MenuNewFolder	New folder	新建文件夹
+MenuRename	Rename	重命名
+MenuDelete	Delete	删除
+MenuCopy	Copy	复制
+MenuCut	Cut	剪切
+MenuPaste	Paste	粘贴
+BadgeLink	Link	链接
+BadgePinyin	PY	拼音
+BadgePinyinTooltip	Matched by Pinyin initials	通过拼音首字母匹配
+BadgeAssetsTooltip	Has companion .assets folder	包含关联的 .assets 资源文件夹
+EmptyNoFolderTitle	No notes folder configured	未配置笔记文件夹
+EmptyFolderNotFoundTitle	Notes folder not found	找不到笔记文件夹
+EmptyNoFolderSubtitle	Choose a local folder in Settings to start browsing and searching your notes.	请在设置中选择一个本地文件夹以开始浏览和搜索笔记。
+OpenSettings	Open Settings	打开设置
+EmptyNoMatchesTitle	No matching notes	没有匹配的笔记
+EmptyNoMatchesAllSubtitle	No notes matched "{0}".	没有找到与“{0}”匹配的笔记。
+EmptyNoMatchesLocalSubtitle	No notes matched "{0}" in the current folder.	当前文件夹中没有与“{0}”匹配的笔记。
+SearchAll	Search all	搜索全部
+EmptyFolderTitle	This folder is empty	此文件夹为空
+EmptyFolderSubtitle	Create a new note or subfolder to organize your ideas.	创建新笔记或子文件夹来整理您的想法。
+NewNote	New note	新建笔记
+StatusChooseNotesFolder	Choose a notes folder in Settings.	请在设置中选择笔记文件夹。
+StatusItemCountSingular	{0} item  ·  {1}	{0} 项  ·  {1}
+StatusItemCountPlural	{0} items  ·  {1}	{0} 项  ·  {1}
+HotkeyConflict	Hotkey conflict	快捷键冲突
+NoShortcut	No shortcut	未设置快捷键
+HotkeyBadgeConflictTooltip	{0} — click to configure in Settings	{0} — 点击前往设置修改
+HotkeyBadgeTooltip	Global shortcut: {0} (click to configure)	全局快捷键：{0}（点击配置）
+StatusOpenedLinkedFolder	Opened linked folder: {0}	已打开链接文件夹：{0}
+StatusRefreshedTree	Refreshed note tree	已刷新笔记目录
+StatusCopied	Copied {0}	已复制 {0}
+StatusCut	Cut {0}	已剪切 {0}
+StatusMovedToRecycleBin	Moved {0} to Recycle Bin	已将 {0} 移至回收站
+InlineFolderNamePlaceholder	Folder name	文件夹名称
+InlineNoteNamePlaceholder	Note name (e.g. note.md)	笔记名称（例如 note.md）
+InlineNewNamePlaceholder	New name	新名称
+ErrorInvalidFileName	Enter a single valid file or folder name.	请输入一个有效的文件或文件夹名称。
+ErrorRenameFailed	Rename failed. Check the name, destination and attached assets.	重命名失败，请检查名称、目标位置及关联资源文件夹。
+ErrorNameInUse	That name is already in use.	该名称已被使用。
+ConfirmDeleteTitle	Move to Recycle Bin	移至回收站
+ConfirmDeleteMessage	Move "{0}" to the Recycle Bin?	确定将“{0}”移至回收站吗？
+ErrorShortcutUnavailable	Shortcut unavailable: {0}	快捷键不可用：{0}
+UpdatesDialogTitle	Updates	更新
+UpdatesDevDisabled	Updates are disabled for development builds.	开发版本已禁用自动更新。
+UpdatesUpToDateTitle	Up to Date	已是最新版本
+UpdatesUpToDateMessage	Jeek Note is up to date.	Jeek Note 已是最新版本。
+UpdatesAvailableTitle	Update Available	发现新版本
+UpdatesAvailableMessage	Install {0} and restart Jeek Note?	是否安装 {0} 并重启 Jeek Note？
+UpdatesRestart	Restart	立即重启
+UpdatesLater	Later	稍后
+UpdatesFailedTitle	Update Failed	更新失败
+ErrorInvalidUpdateManifest	Invalid update manifest.	无效的更新清单。
+ErrorIncompleteUpdatePackage	Incomplete update package.	更新包不完整。
+SettingsTitle	Jeek Note · Settings	Jeek Note · 设置
+CardNotesStartup	Notes & Startup	笔记与启动
+NotesFolderLabel	Notes folder	笔记文件夹
+NotesFolderPlaceholder	Select your notes root folder…	选择笔记根目录…
+StartWithWindows	Start with Windows	开机自动启动
+StartWithWindowsCaption	Launch Jeek Note minimized to the system tray on sign-in.	登录系统时自动启动 Jeek Note 并最小化到系统托盘。
+LanguageLabel	Language	语言
+LanguageAuto	Auto	跟随系统
+CardGlobalShortcut	Global Shortcut	全局快捷键
+WakeUpShortcutLabel	Wake-up shortcut	呼出快捷键
+HotkeyHintPreview	Press a main key to complete the shortcut, or release to cancel.	按下主键以完成快捷键设置，或松开取消。
+HotkeyHintEmpty	No shortcut set. Press a key combination with a main key before saving.	未设置快捷键。保存前请按下包含主键的组合键。
+HotkeyHintConflict	{0}. Choose another shortcut to resolve the conflict.	{0}。请选择其他快捷键以解决冲突。
+HotkeyHintDefault	Focus the field and press a key combination. Press Esc to close without changing.	点击输入框后按下组合键；按 Esc 关闭且不保存更改。
+CardConfigStorage	Configuration Storage	配置存储
+StorageModeLabel	Storage mode	存储模式
+StorageModeDefault	Default	默认
+StorageModePortable	Portable	便携
+StorageModeCustom	Custom	自定义
+CustomFolderLabel	Custom folder	自定义文件夹
+CustomFolderPlaceholder	Select custom configuration folder…	选择自定义配置文件夹…
+OpenConfigDirTooltip	Open configuration folder in Explorer	在资源管理器中打开配置文件夹
+ActiveConfigDirCaption	Active configuration directory	当前配置目录
+CardUpdatesAbout	Updates & About	更新与关于
+CheckAtStartup	Check at startup	启动时检查更新
+AutoCheckIntervalLabel	Automatic check interval	自动检查间隔
+IntervalNever	Never	从不
+Interval6Hours	Every 6 hours	每 6 小时
+IntervalDaily	Daily	每天
+IntervalWeekly	Weekly	每周
+CheckForUpdates	Check for updates	检查更新
+CheckingForUpdates	Checking…	正在检查…
+Browse	Browse…	浏览…
+Cancel	Cancel	取消
+Save	Save	保存
+Ok	OK	确定
+DialogConfirmActionTitle	Confirm action	确认操作
+ErrorChooseExistingNotesFolder	Choose an existing notes folder.	请选择一个已存在的笔记文件夹。
+ErrorChooseCustomStorageFolder	Choose a custom storage folder.	请选择一个自定义存储文件夹。
+ErrorChooseAvailableShortcut	Choose an available shortcut with a main key.	请选择一个可用且包含主键的快捷键。
+ChangeStorageTitle	Change Configuration Storage	更改配置存储位置
+ChangeStoragePortableMessage	Leaving portable mode requires moving Config. Replace conflicting files at the destination?	退出便携模式需要移动 Config 目录。是否替换目标位置中的冲突文件？
+ChangeStorageMessage	Move Config and replace conflicting files? Choose Keep to leave the current folder in place.	是否移动 Config 目录并替换冲突文件？选择“保留”将使原文件夹保留在原位。
+Move	Move	移动
+Keep	Keep	保留
+ErrorSaveSettingsFailed	Could not save settings. See the application log for details.	无法保存设置，请查看应用日志了解详情。
+ErrorCustomFolderNotSpecified	Custom folder is not specified.	未指定自定义文件夹。
+ErrorSeparateConfigFolder	Choose an absolute folder separate from machine settings.	请选择与本机设置目录不同的绝对路径文件夹。
+ErrorPortableConfigFolder	The Config folder beside the executable uses portable mode.	程序目录旁的 Config 文件夹仅用于便携模式。
+ErrorMoveToLeavePortable	Move Config to leave portable mode.	退出便携模式必须移动 Config 目录。
+HotkeyPlaceholder	Press a key combination…	请按下组合键…
+HotkeyResetTooltip	Reset to default ({0})	重置为默认 ({0})
+HotkeyClearTooltip	Clear shortcut	清除快捷键
+ErrorNoteOrAssetsMissing	The source note or its assets directory is missing.	源笔记或其资源文件夹不存在。
+ErrorDestAlreadyContainsNote	The destination already contains the note or its assets directory.	目标位置已存在同名笔记或其资源文件夹。
+ErrorPasteInsideOwnAssets	A note cannot be pasted inside its own assets directory.	不能将笔记粘贴到其自身的资源文件夹中。
+ErrorSourceNoteNotRemoved	The destination is complete, but the source note could not be removed: {0}	目标文件已完成复制，但无法删除源笔记：{0}
+ErrorSourceCleanupFailed	The destination is complete. Source cleanup failed: {0}	目标文件已完成复制，但清理源文件失败：{0}
+ErrorCannotCopyLinkedAssets	Cannot copy linked or nested assets at {0}.	无法复制位于 {0} 的链接或嵌套资源目录。
+ErrorCannotCopyLinkedAsset	Cannot copy a linked asset at {0}.	无法复制位于 {0} 的链接资源文件。
+ErrorIncompleteClipboardPair	The clipboard does not contain a complete note and assets pair.	剪贴板中不包含完整的笔记与资源文件夹配对。
+ErrorDestAlreadyExists	The destination already exists: {0}	目标位置已存在：{0}
+ErrorShellOperationFailed	Shell operation failed (0x{0:X}).	系统文件操作失败 (0x{0:X})。

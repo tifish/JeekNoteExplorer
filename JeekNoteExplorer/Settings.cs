@@ -1,7 +1,9 @@
 global using static JeekNoteExplorer.SettingsSingletonContainer;
+using System.Globalization;
 using System.Text.Json.Serialization;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Jeek.Avalonia.Localization;
 using JeekTools;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -29,6 +31,7 @@ class RoamingSettings
     public bool CheckAtStartup { get; set; } = true;
     public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
+    public string Language { get; set; } = "";
 }
 
 /// <summary>
@@ -68,6 +71,27 @@ class AppSettings
     public bool CheckAtStartup { get; set; } = true;
     public int UpdateHours { get; set; } = 24;
     public string WakeUpKey { get; set; } = "Alt+`";
+    public string Language { get; set; } = "";
+
+    public static string ResolveEffectiveLanguage(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            var ui = CultureInfo.CurrentUICulture.Name;
+            if (string.IsNullOrEmpty(ui))
+                ui = CultureInfo.CurrentCulture.Name;
+            return ui.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        }
+        return language.Trim();
+    }
+
+    public static void ApplyLanguage(string? language)
+    {
+        var target = ResolveEffectiveLanguage(language);
+        if (!Localizer.Languages.Contains(target, StringComparer.OrdinalIgnoreCase))
+            target = Localizer.FallbackLanguage;
+        Localizer.Language = target;
+    }
 
     private const string RunRegistryKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 
@@ -250,7 +274,7 @@ class AppSettings
             customPath = null;
         if (newLocation == StorageLocation.CustomDirectory && customPath == null)
         {
-            error = "Custom folder is not specified.";
+            error = Localizer.Get(LocKeys.ErrorCustomFolderNotSpecified);
             return false;
         }
 
@@ -261,12 +285,12 @@ class AppSettings
         {
             if (!Path.IsPathFullyQualified(newRoot)
                 || string.Equals(Path.GetFullPath(newRoot), Path.GetFullPath(Storage.LocalConfigDir), StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Choose an absolute folder separate from machine settings.");
+                throw new ArgumentException(Localizer.Get(LocKeys.ErrorSeparateConfigFolder));
             if (newLocation != StorageLocation.ProgramDirectory && string.Equals(
                     Path.GetFullPath(newRoot), Path.GetFullPath(Storage.ProgramConfigDir), StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("The Config folder beside the executable uses portable mode.");
+                throw new ArgumentException(Localizer.Get(LocKeys.ErrorPortableConfigFolder));
             if (IsPortable && newLocation != StorageLocation.ProgramDirectory && !moveFiles)
-                throw new IOException("Move Config to leave portable mode.");
+                throw new IOException(Localizer.Get(LocKeys.ErrorMoveToLeavePortable));
             if (!string.Equals(
                     Path.GetFullPath(oldRoot), Path.GetFullPath(newRoot),
                     StringComparison.OrdinalIgnoreCase))
@@ -299,6 +323,7 @@ class AppSettings
             WakeUpKey = roaming.WakeUpKey,
             UpdateHours = roaming.UpdateHours,
             CheckAtStartup = roaming.CheckAtStartup,
+            Language = roaming.Language,
         };
         // Raw write: applying the note folder (RootFolder refresh) is the caller's call.
         settings._noteFolder = machine.NoteFolder;
@@ -318,6 +343,7 @@ class AppSettings
         WakeUpKey = settings.WakeUpKey,
         UpdateHours = settings.UpdateHours,
         CheckAtStartup = settings.CheckAtStartup,
+        Language = settings.Language,
     };
 
     private static void Normalize(MachineSettings settings)
@@ -337,11 +363,13 @@ class AppSettings
     {
         if (Hotkey.Parse(settings.WakeUpKey ?? "").KeyCode == Key.None)
             settings.WakeUpKey = "Alt+`";
+        settings.Language = settings.Language?.Trim() ?? "";
     }
 
     private static void ApplyMerged(MachineSettings machine, RoamingSettings roaming)
     {
         var oldWakeUpKey = Settings.WakeUpKey;
+        var oldLanguage = Settings.Language;
 
         Settings.StorageLocation = machine.StorageLocation;
         Settings.CustomStoragePath = machine.CustomStoragePath;
@@ -350,9 +378,12 @@ class AppSettings
         Settings.WakeUpKey = roaming.WakeUpKey;
         Settings.UpdateHours = roaming.UpdateHours;
         Settings.CheckAtStartup = roaming.CheckAtStartup;
+        Settings.Language = roaming.Language;
 
         if (Settings.WakeUpKey != oldWakeUpKey)
             MainWindow.Instance?.RegisterWakeUpHotkey(Settings.WakeUpKey);
+        if (!string.Equals(Settings.Language, oldLanguage, StringComparison.OrdinalIgnoreCase))
+            ApplyLanguage(Settings.Language);
     }
 
     #endregion

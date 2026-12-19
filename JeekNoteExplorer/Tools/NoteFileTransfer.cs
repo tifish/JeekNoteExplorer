@@ -1,3 +1,4 @@
+using Jeek.Avalonia.Localization;
 using JeekTools;
 
 namespace JeekNoteExplorer;
@@ -13,11 +14,11 @@ internal static class NoteFileTransfer
         using var lease = SharedDataFile.AcquireMany(assets, targetAssets);
 
         if (!File.Exists(source) || !Directory.Exists(assets))
-            throw new IOException("The source note or its assets directory is missing.");
+            throw new IOException(Localizer.Get(LocKeys.ErrorNoteOrAssetsMissing));
         if (Path.Exists(target) || Path.Exists(targetAssets))
-            throw new IOException("The destination already contains the note or its assets directory.");
+            throw new IOException(Localizer.Get(LocKeys.ErrorDestAlreadyContainsNote));
         if (target.StartsWith(assets + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("A note cannot be pasted inside its own assets directory.");
+            throw new IOException(Localizer.Get(LocKeys.ErrorPasteInsideOwnAssets));
 
         var moveAssets = cut && !Document.SharesAssets(source);
         if (moveAssets && string.Equals(Path.GetPathRoot(source), Path.GetPathRoot(target),
@@ -100,14 +101,14 @@ internal static class NoteFileTransfer
                 {
                     Directory.Move(reserved, assets);
                     if (File.Exists(source))
-                        throw new IOException($"The destination is complete, but the source note could not be removed: {source}");
+                        throw new IOException(Localizer.Get(LocKeys.ErrorSourceNoteNotRemoved, source));
                 }
                 else
                     DeleteWorkingTree(new DirectoryInfo(reserved));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw new IOException($"The destination is complete. Source cleanup failed: {ex.Message}", ex);
+                throw new IOException(Localizer.Get(LocKeys.ErrorSourceCleanupFailed, ex.Message), ex);
             }
         }
     }
@@ -132,7 +133,7 @@ internal static class NoteFileTransfer
     {
         // Refuse linked trees rather than copying unrelated targets or following a cycle.
         if (source.Attributes.HasFlag(FileAttributes.ReparsePoint) || source.Name == workName)
-            throw new IOException($"Cannot copy linked or nested assets at {source.FullName}.");
+            throw new IOException(Localizer.Get(LocKeys.ErrorCannotCopyLinkedAssets, source.FullName));
         foreach (var entry in source.EnumerateFileSystemInfos())
         {
             var destination = Path.Combine(target, entry.Name);
@@ -142,7 +143,7 @@ internal static class NoteFileTransfer
                 CopyContents(folder, destination, workName);
             }
             else if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException($"Cannot copy a linked asset at {entry.FullName}.");
+                throw new IOException(Localizer.Get(LocKeys.ErrorCannotCopyLinkedAsset, entry.FullName));
             else
                 File.Copy(entry.FullName, destination);
         }

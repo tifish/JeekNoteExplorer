@@ -3,6 +3,8 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Threading;
+using Jeek.Avalonia.Localization;
 
 namespace JeekNoteExplorer;
 
@@ -27,7 +29,6 @@ sealed class HotkeyInputBox : TextBox
     public HotkeyInputBox()
     {
         IsReadOnly = true;
-        PlaceholderText = "Press a key combination…";
         VerticalContentAlignment = VerticalAlignment.Center;
         CornerRadius = new CornerRadius(6);
 
@@ -48,7 +49,6 @@ sealed class HotkeyInputBox : TextBox
             Content = Icons.Create(Icons.Reset, 12, AppTheme.TextSecondaryBrush),
         };
         _resetButton.Classes.Add("icon-ghost");
-        ToolTip.SetTip(_resetButton, $"Reset to default ({DefaultHotkey})");
         _resetButton.Click += (_, _) => CommitText(DefaultHotkey);
 
         _clearButton = new Button
@@ -63,7 +63,6 @@ sealed class HotkeyInputBox : TextBox
             Content = Icons.Create(Icons.Clear, 11, AppTheme.TextSecondaryBrush),
         };
         _clearButton.Classes.Add("icon-ghost");
-        ToolTip.SetTip(_clearButton, "Clear shortcut");
         _clearButton.Click += (_, _) => CommitText("");
 
         InnerRightContent = new StackPanel
@@ -74,6 +73,14 @@ sealed class HotkeyInputBox : TextBox
             VerticalAlignment = VerticalAlignment.Center,
             Children = { _resetButton, _clearButton },
         };
+
+        ApplyLocalization();
+        AttachedToVisualTree += (_, _) =>
+        {
+            Localizer.LanguageChanged += OnLanguageChanged;
+            ApplyLocalization();
+        };
+        DetachedFromVisualTree += (_, _) => Localizer.LanguageChanged -= OnLanguageChanged;
 
         AddHandler(KeyDownEvent, CaptureKey, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, ReleaseKey, RoutingStrategies.Tunnel);
@@ -94,6 +101,19 @@ sealed class HotkeyInputBox : TextBox
             UpdateActionButtons();
         };
         UpdateActionButtons();
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) ApplyLocalization();
+        else Dispatcher.UIThread.Post(ApplyLocalization);
+    }
+
+    private void ApplyLocalization()
+    {
+        PlaceholderText = Localizer.Get(LocKeys.HotkeyPlaceholder);
+        ToolTip.SetTip(_resetButton, Localizer.Get(LocKeys.HotkeyResetTooltip, DefaultHotkey));
+        ToolTip.SetTip(_clearButton, Localizer.Get(LocKeys.HotkeyClearTooltip));
     }
 
     private void CommitText(string value)

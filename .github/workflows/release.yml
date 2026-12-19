@@ -65,7 +65,7 @@ jobs:
       - name: Package
         run: |
           cd "publish/$APP_NAME"
-          test -f JeekNoteExplorer.exe && test -f JeekNoteExplorerMcp.exe && test -f NewFiles/.md || exit 1
+          test -f JeekNoteExplorer.exe && test -f JeekNoteExplorerMcp.exe && test -f NewFiles/.md && test -f Data/Languages.tab || exit 1
           7z a -tzip "../../$PACKAGE_FILE" . > /dev/null
           cd ../..
 
