@@ -19,7 +19,7 @@
     <AvaloniaResource Include="Resources\App.ico" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
-    <PackageReference Include="Jeek.Avalonia.Localization" Version="12.3.0" />
+    <PackageReference Include="Jeek.Avalonia.Localization" Version="12.6.0" />
     <PackageReference Include="NPinyin.Core" Version="3.0.0" />
     <ProjectReference Include="..\JeekTools.NET\JeekTools.csproj" />
     <ProjectReference Include="..\JeekNoteExplorerMcp\JeekNoteExplorerMcp.csproj" ReferenceOutputAssembly="false" Private="false" />
