@@ -24,7 +24,7 @@ env:
   PACKAGE_FILE: JeekNoteExplorer-win-x64.zip
   MANIFEST_FILE: latest.json
   RELEASE_TAG: latest
-  SCRIPTS_DIR: JeekTools.NET/Update/scripts
+  SCRIPTS_DIR: JeekTools.NET/tools/release/scripts
 
 jobs:
   build:

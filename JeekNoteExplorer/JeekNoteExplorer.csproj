@@ -21,7 +21,10 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageReference Include="Jeek.Avalonia.Localization" Version="12.7.0" />
     <PackageReference Include="NPinyin.Core" Version="3.0.0" />
-    <ProjectReference Include="..\JeekTools.NET\JeekTools.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Core\JeekTools.Core.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Logging\JeekTools.Logging.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Mcp\JeekTools.Mcp.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Update\JeekTools.Update.csproj" />
     <ProjectReference Include="..\JeekNoteExplorerMcp\JeekNoteExplorerMcp.csproj" ReferenceOutputAssembly="false" Private="false" />
     <AdditionalFiles Include="..\Bin\Data\Languages.tab" Link="Data\Languages.tab" />
     <Content Include="..\Bin\Data\Languages.tab" Link="Data\Languages.tab" CopyToPublishDirectory="PreserveNewest" />

@@ -13,6 +13,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\JeekNoteExplorer\*McpContract.cs;..\JeekNoteExplorer\McpPipeNames.cs" />
-    <ProjectReference Include="..\JeekTools.NET\Mcp.Adapter\JeekTools.Mcp.Adapter.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Mcp.Adapter\JeekTools.Mcp.Adapter.csproj" />
   </ItemGroup>
 </Project>
