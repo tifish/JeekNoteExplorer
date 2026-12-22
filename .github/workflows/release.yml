@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "install.cmd"
+      - ".github/workflows/installer.yml"
   pull_request:
   workflow_dispatch:
 
@@ -99,10 +101,13 @@ jobs:
           body: |
             本发行版始终保留最新正式版本，不堆积历史版本。
 
-            - 下载 `${{ env.PACKAGE_FILE }}` 解压运行。
-            - 国内高速镜像（腾讯 CNB）：<https://cnb.cool/${{ env.CNB_REPO }}/-/releases/tag/${{ env.RELEASE_TAG }}>
+            - **Windows 一键安装**：下载并运行 `install.cmd`，自动测速选择腾讯 CNB 或 GitHub 较快镜像下载安装。
+            - **Windows x64**：下载 `${{ env.PACKAGE_FILE }}` 解压运行 `JeekNoteExplorer.exe`。
+            - **国内高速镜像（腾讯 CNB）**：<https://cnb.cool/${{ env.CNB_REPO }}/-/releases/tag/${{ env.RELEASE_TAG }}>
           # 先传安装包、再传清单，确保客户端读到新清单时安装包已更新
-          files: ${{ env.PACKAGE_FILE }}
+          files: |
+            ${{ env.PACKAGE_FILE }}
+            install.cmd
           fail_on_unmatched_files: true
           make_latest: true
 
@@ -117,19 +122,19 @@ jobs:
 
       - name: Sync release to CNB
         if: env.PUBLISH == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
-          if [ -z "$CNB_TOKEN" ]; then
-            echo "::warning::CNB_TOKEN is unset. Skipping the CNB mirror for this release."
-            exit 0
-          fi
           python "$SCRIPTS_DIR/sync-cnb-release.py" \
+            --skip-if-no-token \
             --skip-metadata-if-exists \
             --repo "$CNB_REPO" \
             --tag "$RELEASE_TAG" \
             --name "$APP_NAME 最新版" \
-            --body "本发行版始终保留最新正式版本，不堆积历史版本。" \
+            --body "本发行版始终保留最新正式版本，不堆积历史版本。Windows 下载 install.cmd 或 $PACKAGE_FILE。" \
             --make-latest true \
             --file "$PACKAGE_FILE" \
-            --file "$MANIFEST_FILE"
+            --file "$MANIFEST_FILE" \
+            --file "install.cmd"
