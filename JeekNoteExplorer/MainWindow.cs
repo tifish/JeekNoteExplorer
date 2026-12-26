@@ -1,6 +1,7 @@
 #if DEBUG
 using System.Text.Json.Nodes;
 #endif
+using System.Runtime;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -122,6 +123,7 @@ sealed partial class MainWindow : Window
 
     private readonly HashSet<string> _expanded = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromMilliseconds(2600) };
+    private readonly DispatcherTimer _memoryTrimTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly FilterTextInputMethodClient _filterImClient;
     private List<Row> _rows = [];
     private List<string> _currentFilters = [];
@@ -556,6 +558,13 @@ sealed partial class MainWindow : Window
             if (_editor == null && !_filter.IsKeyboardFocusWithin && !_tree.IsKeyboardFocusWithin)
                 FocusTree();
         };
+        _memoryTrimTimer.Tick += (_, _) =>
+        {
+            _memoryTrimTimer.Stop();
+            if (IsVisible || SettingsDialog != null) return;
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        };
         Closing += (_, e) =>
         {
             SaveSelection();
@@ -563,6 +572,7 @@ sealed partial class MainWindow : Window
             e.Cancel = true;
             _filterImClient.ResetComposition();
             Hide();
+            ScheduleMemoryTrim();
         };
     }
 
@@ -1397,6 +1407,7 @@ sealed partial class MainWindow : Window
                         SaveSelection();
                         _filterImClient.ResetComposition();
                         Hide();
+                        ScheduleMemoryTrim();
                     }
                     else
                     {
@@ -1628,6 +1639,12 @@ sealed partial class MainWindow : Window
         SettingsDialog = new SettingsWindow(this);
         try { await SettingsDialog.ShowDialog(this); }
         finally { SettingsDialog = null; UpdateStatus(); FocusTree(); }
+    }
+
+    private void ScheduleMemoryTrim()
+    {
+        _memoryTrimTimer.Stop();
+        _memoryTrimTimer.Start();
     }
 
     public void ShowApp()

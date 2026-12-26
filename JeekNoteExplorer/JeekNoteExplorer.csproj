@@ -30,6 +30,9 @@
     <Content Include="..\Bin\Data\Languages.tab" Link="Data\Languages.tab" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\Bin\NewFiles\.md;..\Bin\NewFiles\.txt" Link="NewFiles\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
   <Target Name="PublishAdapter" AfterTargets="Publish">
     <MSBuild Projects="..\JeekNoteExplorerMcp\JeekNoteExplorerMcp.csproj" Targets="Publish"
              Properties="Configuration=$(Configuration);PublishDir=$(PublishDir)" />

@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -20,9 +21,27 @@ sealed class Program : Application
     private static int Main(string[] args)
     {
         if (SelfUpdateApplier.TryHandleApplyUpdate(args, out var code, path => IsPayload(args[1], path))) return code;
-        try { return AppBuilder.Configure<Program>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); }
+        try { return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
         finally { LogManager.Shutdown(); }
     }
+
+    public static AppBuilder BuildAvaloniaApp() =>
+        AppBuilder.Configure<Program>()
+            .UsePlatformDetect()
+            .With(new Win32PlatformOptions
+            {
+                RenderingMode = [Win32RenderingMode.Software],
+                CompositionMode = [Win32CompositionMode.RedirectionSurface],
+            })
+            .With(new FontManagerOptions
+            {
+                DefaultFamilyName = "Microsoft YaHei UI",
+                FontFallbacks =
+                [
+                    new FontFallback { FontFamily = new FontFamily("Microsoft YaHei") },
+                    new FontFallback { FontFamily = new FontFamily("Segoe UI") },
+                ],
+            });
 
     private static bool IsPayload(string target, string path)
     {
